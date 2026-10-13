@@ -96,6 +96,10 @@ class XenosSettings : public SettingOwner {
   REX_SETTING(bool, direct_host_resolve, true,
               "Resolve from host render targets to shared memory when possible");
   REX_SETTING(bool, texture_3d_to_2d, true, "Sample 3D textures as 2D textures");
+  REX_SETTING(bool, spirv_cube_lod_from_gradients, true,
+              "Sample cube maps with an LOD calculated from the gradients in the shader "
+              "instead of passing the gradients to the sampler (avoids GPU hangs on Nvidia)",
+              kRestart);
 
  protected:
   XenosSettings() : SettingOwner("gpu.xenos") {}

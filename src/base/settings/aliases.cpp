@@ -66,6 +66,7 @@ constexpr std::pair<const char*, const char*> kAliases[] = {
     {"xenos.snorm16_render_target_full_range", "gpu.xenos.snorm16_render_target_full_range"},
     {"xenos.direct_host_resolve", "gpu.xenos.direct_host_resolve"},
     {"xenos.texture_3d_to_2d", "gpu.xenos.texture_3d_to_2d"},
+    {"spirv_cube_lod_from_gradients", "gpu.xenos.spirv_cube_lod_from_gradients"},
     {"hid.mappings_file", "hid.sdl.mappings_file"},
     {"ui.video_driver", "ui.sdl.video_driver"},
     {"xenos.present_from_non_ui_thread", ""},

@@ -97,7 +97,8 @@ bool VulkanPipelineCache::Initialize() {
       render_target_cache_.IsMSAA2xAttachmentsSupported(),
       render_target_cache_.IsMSAA2xNoAttachmentsSupported(), edram_fragment_shader_interlock,
       render_target_cache_.GetDrawResolutionScaleX(),
-      render_target_cache_.GetDrawResolutionScaleY());
+      render_target_cache_.GetDrawResolutionScaleY(),
+      command_processor_.GetXenosSettings().spirv_cube_lod_from_gradients.Get());
 
   if (edram_fragment_shader_interlock) {
     std::vector<u8> depth_only_fragment_shader_code =

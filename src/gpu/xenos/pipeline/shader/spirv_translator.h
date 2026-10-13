@@ -357,13 +357,15 @@ class SPIRVShaderTranslator : public ShaderTranslator {
 
   SPIRVShaderTranslator(const Features& features, bool native_2x_msaa_with_attachments,
                         bool native_2x_msaa_no_attachments, bool edram_fragment_shader_interlock,
-                        u32 draw_resolution_scale_x = 1, u32 draw_resolution_scale_y = 1)
+                        u32 draw_resolution_scale_x = 1, u32 draw_resolution_scale_y = 1,
+                        bool cube_lod_from_gradients = true)
       : features_(features),
         native_2x_msaa_with_attachments_(native_2x_msaa_with_attachments),
         native_2x_msaa_no_attachments_(native_2x_msaa_no_attachments),
         edram_fragment_shader_interlock_(edram_fragment_shader_interlock),
         draw_resolution_scale_x_(draw_resolution_scale_x ? draw_resolution_scale_x : 1),
-        draw_resolution_scale_y_(draw_resolution_scale_y ? draw_resolution_scale_y : 1) {}
+        draw_resolution_scale_y_(draw_resolution_scale_y ? draw_resolution_scale_y : 1),
+        cube_lod_from_gradients_(cube_lod_from_gradients) {}
 
   u64 GetDefaultVertexShaderModification(u32 dynamic_addressable_register_count,
                                          Shader::HostVertexShaderType host_vertex_shader_type =
@@ -975,6 +977,9 @@ class SPIRVShaderTranslator : public ShaderTranslator {
   bool edram_fragment_shader_interlock_;
   u32 draw_resolution_scale_x_;
   u32 draw_resolution_scale_y_;
+  // Sample cube maps with an explicit LOD calculated from the gradients instead of Grad
+  // (gpu.xenos.spirv_cube_lod_from_gradients).
+  bool cube_lod_from_gradients_;
 
   bool is_depth_only_fragment_shader_ = false;
 
