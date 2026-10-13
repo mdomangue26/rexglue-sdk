@@ -493,6 +493,14 @@ void SPIRVShaderTranslator::ProcessTextureFetchInstruction(
   } else {
     bool use_computed_lod = instr.attributes.use_computed_lod &&
                             (IsPixelShader() || instr.attributes.use_register_gradients);
+    // Sampling a cube map with explicit gradients (Grad) can hang Nvidia GPUs
+    // (Xid 109 CTX SWITCH TIMEOUT) when the fetch is reached in divergent
+    // control flow, which the main loop and switch emulating guest control
+    // flow make common - for instance, after a predicated jump over a shadow
+    // map PCF block in the player shaders of 54540830 at 2x resolution scale.
+    // Calculate the LOD from the same gradients and sample with it instead.
+    bool cube_lod_from_gradients = instr.dimension == xenos::FetchOpDimension::kCube &&
+                                   use_computed_lod && cube_lod_from_gradients_;
     if (instr.opcode == xenos::ucode::FetchOpcode::kGetTextureComputedLOD &&
         (!use_computed_lod || instr.attributes.use_register_gradients)) {
       REX_ASSERT_ALWAYS();
@@ -657,6 +665,10 @@ void SPIRVShaderTranslator::ProcessTextureFetchInstruction(
             size_needed_components |= 0b0011;
           }
           size_needed_components &= 0b0011;
+          if (cube_lod_from_gradients) {
+            // The width for calculating the LOD from the gradients.
+            size_needed_components |= 0b0001;
+          }
           break;
       }
     }
@@ -1238,6 +1250,7 @@ void SPIRVShaderTranslator::ProcessTextureFetchInstruction(
         }
 
         spv::Id gradients_h = spv::NoResult, gradients_v = spv::NoResult;
+        spv::Id cube_lod = spv::NoResult;
         if (use_computed_lod) {
           spv::Id lod_gradient_scale = builder_->CreateUnaryBuiltinCall(
               type_float, ext_inst_glsl_std_450_, GLSLstd450Exp2, lod);
@@ -1378,6 +1391,28 @@ void SPIRVShaderTranslator::ProcessTextureFetchInstruction(
                   spv::OpVectorTimesScalar, type_float3, gradients_h, lod_gradient_scale);
               gradients_v = builder_->CreateNoContractionBinOp(
                   spv::OpVectorTimesScalar, type_float3, gradients_v, lod_gradient_scale);
+              if (cube_lod_from_gradients) {
+                // The coordinates are on the face (the major axis is +-1), which
+                // is 2 units wide for the width in texels.
+                REX_ASSERT(size[0] != spv::NoResult);
+                spv::Id gradient_length_max = builder_->CreateBinBuiltinCall(
+                    type_float, ext_inst_glsl_std_450_, GLSLstd450NMax,
+                    builder_->CreateUnaryBuiltinCall(type_float, ext_inst_glsl_std_450_,
+                                                     GLSLstd450Length, gradients_h),
+                    builder_->CreateUnaryBuiltinCall(type_float, ext_inst_glsl_std_450_,
+                                                     GLSLstd450Length, gradients_v));
+                cube_lod = builder_->CreateUnaryBuiltinCall(
+                    type_float, ext_inst_glsl_std_450_, GLSLstd450Log2,
+                    builder_->CreateNoContractionBinOp(
+                        spv::OpFMul, type_float, gradient_length_max,
+                        builder_->CreateNoContractionBinOp(spv::OpFMul, type_float, size[0],
+                                                           builder_->makeFloatConstant(0.5f))));
+                // -Infinity for zero gradients, NaN for undefined ones (NMax
+                // returns the non-NaN operand) - the sampler clamps the rest.
+                cube_lod = builder_->CreateBinBuiltinCall(type_float, ext_inst_glsl_std_450_,
+                                                          GLSLstd450NMax, cube_lod,
+                                                          builder_->makeFloatConstant(-16.0f));
+              }
             } break;
           }
         }
@@ -1656,7 +1691,10 @@ void SPIRVShaderTranslator::ProcessTextureFetchInstruction(
           sample_result_signed =
               if_data_is_3d.CreateMergePhi(sample_result_signed_3d, sample_result_signed_stacked);
         } else {
-          if (use_computed_lod) {
+          if (cube_lod != spv::NoResult) {
+            image_operands_mask = spv::ImageOperandsLodMask;
+            texture_parameters.lod = cube_lod;
+          } else if (use_computed_lod) {
             texture_parameters.gradX = gradients_h;
             texture_parameters.gradY = gradients_v;
           }
