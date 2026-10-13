@@ -2350,9 +2350,11 @@ bool D3D12CommandProcessor::IssueDraw([[maybe_unused]] xenos::PrimitiveType prim
       vfetch_bits_remaining &= ~(static_cast<u32>(1) << j);
       u32 vfetch_index = i * 32 + j;
       u64 vfetch_bit = static_cast<u64>(1) << (vfetch_index & 63);
-      if (vertex_buffers_in_sync_[vfetch_index >> 6] & vfetch_bit) {
-        continue;
-      }
+      // Request the range on every draw like upstream Xenia. RequestRange is
+      // what uploads pages the CPU has written since the last upload, and is
+      // cheap when they're already valid. Skipping it while the fetch
+      // constant was unchanged left the GPU with stale vertex data when a
+      // title rewrote a vertex buffer in place.
       xenos::VertexFetch vfetch_constant = regs.GetVertexFetch(vfetch_index);
       switch (vfetch_constant.type) {
         case xenos::FetchConstantType::kVertex:
