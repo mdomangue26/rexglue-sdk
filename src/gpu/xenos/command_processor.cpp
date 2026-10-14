@@ -9,6 +9,7 @@
  * @modified    Tom Clay, 2026 - Adapted for ReXGlue runtime
  */
 
+#include <bitset>
 #include <bit>
 #include <algorithm>
 #include <chrono>
@@ -349,7 +350,16 @@ void CommandProcessor::WriteRegister(u32 index, u32 value) {
 
   // Volatile for the WAIT_REG_MEM loop.
   const_cast<volatile u32&>(regs.values[index]) = value;
-  if (!regs.GetRegisterInfo(index)) {
+  // RegisterFile::GetRegisterInfo is a large switch, too slow to run on every
+  // register write, so look the index up in a table of the known registers.
+  static const std::bitset<xenos::RegisterFile::kRegisterCount> known_registers = [] {
+    std::bitset<xenos::RegisterFile::kRegisterCount> known;
+    for (u32 i = 0; i < xenos::RegisterFile::kRegisterCount; ++i) {
+      known[i] = xenos::RegisterFile::GetRegisterInfo(i) != nullptr;
+    }
+    return known;
+  }();
+  if (!known_registers[index]) {
     REXGPU_WARN_ONCE(unknown_write_once_, index, "GPU: Write to unknown register ({:04X} = {:08X})",
                      index, value);
   }
@@ -677,6 +687,12 @@ bool CommandProcessor::ExecutePacketType0(memory::RingBuffer* reader, u32 packet
 
   u32 base_index = (packet & 0x7FFF);
   u32 write_one_reg = (packet >> 15) & 0x1;
+  if (!write_one_reg) {
+    // Consecutive registers: take the bulk path, which backends override to
+    // handle whole constant ranges at once instead of register by register.
+    WriteRegisterRangeFromRing(reader, base_index, count);
+    return true;
+  }
   for (u32 m = 0; m < count; m++) {
     u32 reg_data = reader->ReadAndSwap<u32>();
     u32 target_index = write_one_reg ? base_index : base_index + m;
