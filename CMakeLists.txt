@@ -165,6 +165,13 @@ add_compile_options(${REXGLUE_CPU_FLAGS})
 rexglue_link_flags(REXGLUE_LINK_FLAGS)
 add_link_options(${REXGLUE_LINK_FLAGS})
 
+# Keep the built libraries loadable on glibc older than the build machine's
+# (see cmake/glibc_compat.h).
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64|AMD64")
+    add_compile_options(
+        "$<$<COMPILE_LANGUAGE:C,CXX>:SHELL:-include ${CMAKE_CURRENT_SOURCE_DIR}/cmake/glibc_compat.h>")
+endif()
+
 # Platform detection (supports AMD64 and ARM64)
 set(REX_TARGET_PROCESSOR "${CMAKE_SYSTEM_PROCESSOR}")
 if (APPLE AND CMAKE_OSX_ARCHITECTURES)
