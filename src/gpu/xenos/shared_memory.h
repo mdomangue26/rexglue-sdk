@@ -88,6 +88,12 @@ class REX_GPU_XENOS_API SharedMemory : public rex::NonCopyable, public IPhysical
   bool RequestRange(u32 start, u32 length);
 
   /**
+   * Reports whether every page of the range is already valid on the GPU, reading the valid bits
+   * without the lock (see the definition).
+   */
+  bool ArePagesValidUnlocked(u32 start, u32 length);
+
+  /**
    * Marks the range as modified by the CPU and invalidates GPU written pages inside it. Unless
    * exact_range is true, the range widens to the nearest GPU written pages, at most 256 KB. Called
    * with the memory watch lock held.
