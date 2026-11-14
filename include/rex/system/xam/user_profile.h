@@ -217,8 +217,11 @@ class UserProfile {
   UserProfile();
 
   uint64_t xuid() const { return xuid_; }
-  std::string name() const { return name_; }
-  uint32_t signin_state() const { return 1; }
+  // The user_name cvar when set (it can change at run time), else "User".
+  std::string name() const;
+  // 2 (signed in to Xbox Live) while the fake_xbox_live cvar is on, else 1
+  // (signed in locally). Titles' online menus need 2.
+  uint32_t signin_state() const;
   uint32_t type() const { return 1 | 2; /* local | online profile? */ }
 
   void set_kernel_state(KernelState* ks) { kernel_state_ = ks; }

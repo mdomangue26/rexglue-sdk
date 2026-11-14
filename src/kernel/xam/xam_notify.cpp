@@ -9,6 +9,7 @@
  * @modified    Tom Clay, 2026 - Adapted for ReXGlue runtime
  */
 
+#include <rex/cvar.h>
 #include <rex/kernel/xam/private.h>
 #include <rex/logging.h>
 #include <rex/hook.h>
@@ -16,6 +17,8 @@
 #include <rex/system/kernel_state.h>
 #include <rex/system/xnotifylistener.h>
 #include <rex/system/xtypes.h>
+
+REXCVAR_DECLARE(bool, net_log);
 
 namespace rex {
 namespace kernel {
@@ -39,6 +42,10 @@ uint32_t xeXamNotifyCreateListener(uint64_t mask, uint32_t is_system, uint32_t m
   REXKRNL_DEBUG(
       "XamNotifyCreateListener(mask={:#018x}, is_system={}, max_version={}) -> handle={:08X}", mask,
       is_system, max_version, handle);
+  if (REXCVAR_GET(net_log)) {
+    REXKRNL_INFO("[net] XamNotifyCreateListener mask {:016X} max_version {} -> {:08X}", mask,
+                 max_version, handle);
+  }
 
   return handle;
 }
@@ -91,6 +98,10 @@ u32 XNotifyGetNext_entry(u32 handle, u32 match_id, mapped_u32 id_ptr, mapped_u32
   if (dequeued) {
     REXKRNL_NOISY_DEBUG("XNotifyGetNext({:08X}, {:08X}) -> id={:#x}, param={}", uint32_t(handle),
                         uint32_t(match_id), id, param);
+    if (REXCVAR_GET(net_log)) {
+      REXKRNL_INFO("[net] XNotifyGetNext handle {:08X} match {:08X} -> id {:08X} param {:08X}",
+                   uint32_t(handle), uint32_t(match_id), id, param);
+    }
   }
   return dequeued ? 1 : 0;
 }

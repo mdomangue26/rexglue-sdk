@@ -9,7 +9,11 @@
  * @modified    Tom Clay, 2026 - Adapted for ReXGlue runtime
  */
 
+#include <algorithm>
 #include <cstring>
+#if !REX_PLATFORM_WIN32
+#include <fcntl.h>
+#endif
 
 #include <rex/kernel/xam/module.h>
 #include <rex/platform.h>
@@ -29,9 +33,56 @@
 #include <netinet/in.h>
 #include <netinet/ip.h>
 #include <sys/socket.h>
+#include <sys/time.h>
 #endif
 
 namespace rex::system {
+
+namespace {
+
+// SOL_SOCKET and its options as the guest numbers them (WinSock's values).
+constexpr uint32_t kXSolSocket = 0xFFFF;
+constexpr uint32_t kXSoReuseAddr = 0x0004;
+constexpr uint32_t kXSoBroadcast = 0x0020;
+constexpr uint32_t kXSoLinger = 0x0080;
+constexpr uint32_t kXSoSndBuf = 0x1001;
+constexpr uint32_t kXSoRcvBuf = 0x1002;
+constexpr uint32_t kXSoSndTimeo = 0x1005;
+constexpr uint32_t kXSoRcvTimeo = 0x1006;
+
+uint32_t LoadBE32(const uint8_t* p) {
+  return uint32_t(p[0]) << 24 | uint32_t(p[1]) << 16 | uint32_t(p[2]) << 8 | uint32_t(p[3]);
+}
+uint16_t LoadBE16(const uint8_t* p) {
+  return uint16_t(p[0] << 8 | p[1]);
+}
+
+// N_XSOCKADDR / N_XSOCKADDR_IN start with a u16 address family (the WinSock and Linux layout). BSD hosts (macOS)
+// start a sockaddr with u8 sa_len, u8 sa_family instead, so a plain cast hands macOS family 0 (AF_UNSPEC): UDP
+// connect() then fails and the caller sees WSAEWOULDBLOCK forever. Convert explicitly in both directions.
+socklen_t ToNativeAddr(const void* addr, int len, sockaddr_storage& out) {
+  std::memset(&out, 0, sizeof(out));
+  if (!addr || len < 2) return 0;
+  len = std::min<int>(len, int(sizeof(out)));
+  uint16_t family;
+  std::memcpy(&family, addr, sizeof(family));
+  std::memcpy(reinterpret_cast<uint8_t*>(&out) + 2, static_cast<const uint8_t*>(addr) + 2, size_t(len - 2));
+  out.ss_family = static_cast<decltype(out.ss_family)>(family);
+#if defined(__APPLE__)
+  out.ss_len = static_cast<uint8_t>(len);
+#endif
+  return static_cast<socklen_t>(len);
+}
+
+void FromNativeAddr(const sockaddr_storage& in, socklen_t len, void* addr) {
+  const uint16_t family = in.ss_family;
+  std::memcpy(addr, &family, sizeof(family));
+  if (len > 2) {
+    std::memcpy(static_cast<uint8_t*>(addr) + 2, reinterpret_cast<const uint8_t*>(&in) + 2, size_t(len - 2));
+  }
+}
+
+}  // namespace
 
 XSocket::XSocket(KernelState* kernel_state) : XObject(kernel_state, kObjectType) {}
 
@@ -75,17 +126,102 @@ X_STATUS XSocket::Close() {
 }
 
 X_STATUS XSocket::SetOption(uint32_t level, uint32_t optname, void* optval_ptr, uint32_t optlen) {
-  if (level == 0xFFFF && (optname == 0x5801 || optname == 0x5802)) {
+  if (level == kXSolSocket && (optname == 0x5801 || optname == 0x5802)) {
     // Disable socket encryption
     secure_ = false;
     return X_STATUS_SUCCESS;
   }
 
-  int ret = setsockopt(native_handle_, level, optname, (char*)optval_ptr, optlen);
+  // The guest uses WinSock's numbering (SOL_SOCKET is 0xFFFF, 1 on Linux) and
+  // writes its values big-endian, so passing the buffer straight to the host
+  // either fails (unknown level/option on POSIX) or sets a byte-swapped value
+  // (a 128 KiB SO_RCVBUF becomes 512 bytes). Convert the SOL_SOCKET options
+  // titles use; anything else goes through unchanged, as before.
+  int native_level = static_cast<int>(level);
+  int native_optname = static_cast<int>(optname);
+  const char* value = static_cast<const char*>(optval_ptr);
+  socklen_t value_len = static_cast<socklen_t>(optlen);
+  const auto* guest = static_cast<const uint8_t*>(optval_ptr);
+  int int_value = 0;
+  linger linger_value{};
+#if !REX_PLATFORM_WIN32
+  timeval timeout_value{};
+#endif
+  bool converted = false;
+  if (level == kXSolSocket && guest) {
+    switch (optname) {
+      case kXSoReuseAddr:
+      case kXSoBroadcast:
+        // BOOL. Titles pass 4 bytes or a single byte; any non-zero byte is true.
+        for (uint32_t i = 0; i < optlen; ++i) {
+          int_value |= guest[i] != 0;
+        }
+        native_optname = optname == kXSoReuseAddr ? SO_REUSEADDR : SO_BROADCAST;
+        converted = optlen > 0;
+        break;
+      case kXSoSndBuf:
+      case kXSoRcvBuf:
+        int_value = static_cast<int>(LoadBE32(guest));
+        native_optname = optname == kXSoSndBuf ? SO_SNDBUF : SO_RCVBUF;
+        converted = optlen == 4;
+        break;
+      case kXSoLinger:
+        // WinSock's struct linger is two u_shorts.
+        linger_value.l_onoff = LoadBE16(guest);
+        linger_value.l_linger = LoadBE16(guest + 2);
+        native_optname = SO_LINGER;
+        converted = optlen == 4;
+        if (converted) {
+          value = reinterpret_cast<const char*>(&linger_value);
+          value_len = sizeof(linger_value);
+        }
+        break;
+      case kXSoSndTimeo:
+      case kXSoRcvTimeo: {
+        // WinSock: a DWORD in milliseconds. POSIX: a struct timeval.
+        const uint32_t ms = LoadBE32(guest);
+        native_optname = optname == kXSoSndTimeo ? SO_SNDTIMEO : SO_RCVTIMEO;
+        converted = optlen == 4;
+#if !REX_PLATFORM_WIN32
+        if (converted) {
+          timeout_value.tv_sec = ms / 1000;
+          timeout_value.tv_usec = (ms % 1000) * 1000;
+          value = reinterpret_cast<const char*>(&timeout_value);
+          value_len = sizeof(timeout_value);
+        }
+#else
+        int_value = static_cast<int>(ms);
+#endif
+        break;
+      }
+      default:
+        break;
+    }
+    if (converted) {
+      native_level = SOL_SOCKET;
+      if (value == static_cast<const char*>(optval_ptr)) {
+        value = reinterpret_cast<const char*>(&int_value);
+        value_len = sizeof(int_value);
+      }
+    } else {
+      native_optname = static_cast<int>(optname);
+    }
+  }
+
+  int ret = setsockopt(native_handle_, native_level, native_optname, value, value_len);
   if (ret < 0) {
     // TODO: WSAGetLastError()
     return X_STATUS_UNSUCCESSFUL;
   }
+
+#if !REX_PLATFORM_WIN32 && defined(SO_REUSEPORT)
+  // WinSock's SO_REUSEADDR lets several sockets bind the same address and port
+  // (P2P titles open one per peer); POSIX hosts need SO_REUSEPORT for that.
+  if (converted && optname == kXSoReuseAddr && int_value) {
+    int one = 1;
+    setsockopt(native_handle_, SOL_SOCKET, SO_REUSEPORT, &one, sizeof(one));
+  }
+#endif
 
   // SO_BROADCAST
   if (level == 0xFFFF && optname == 0x0020) {
@@ -106,7 +242,9 @@ X_STATUS XSocket::IOControl(uint32_t cmd, uint8_t* arg_ptr) {
 }
 
 X_STATUS XSocket::Connect(N_XSOCKADDR* name, int name_len) {
-  int ret = connect(native_handle_, (sockaddr*)name, name_len);
+  sockaddr_storage native;
+  const socklen_t native_len = ToNativeAddr(name, name_len, native);
+  int ret = connect(native_handle_, reinterpret_cast<sockaddr*>(&native), native_len);
   if (ret < 0) {
     return X_STATUS_UNSUCCESSFUL;
   }
@@ -115,7 +253,9 @@ X_STATUS XSocket::Connect(N_XSOCKADDR* name, int name_len) {
 }
 
 X_STATUS XSocket::Bind(N_XSOCKADDR_IN* name, int name_len) {
-  int ret = bind(native_handle_, (sockaddr*)name, name_len);
+  sockaddr_storage native;
+  const socklen_t native_len = ToNativeAddr(name, name_len, native);
+  int ret = bind(native_handle_, reinterpret_cast<sockaddr*>(&native), native_len);
   if (ret < 0) {
     return X_STATUS_UNSUCCESSFUL;
   }
@@ -136,17 +276,32 @@ X_STATUS XSocket::Listen(int backlog) {
 }
 
 object_ref<XSocket> XSocket::Accept(N_XSOCKADDR* name, int* name_len) {
-  sockaddr n_sockaddr;
-  socklen_t n_name_len = sizeof(sockaddr);
-  uintptr_t ret = accept(native_handle_, &n_sockaddr, &n_name_len);
+  sockaddr_storage n_sockaddr{};
+  socklen_t n_name_len = sizeof(sockaddr_in);
+  uintptr_t ret = accept(native_handle_, reinterpret_cast<sockaddr*>(&n_sockaddr), &n_name_len);
   if (ret == -1) {
     std::memset(name, 0, *name_len);
     *name_len = 0;
     return nullptr;
   }
 
-  std::memcpy(name, &n_sockaddr, n_name_len);
+  FromNativeAddr(n_sockaddr, n_name_len, name);
   *name_len = n_name_len;
+
+#if !REX_PLATFORM_WIN32
+  // WinSock: a socket returned by accept() inherits the listener's non-blocking
+  // mode. POSIX does not, so the accepted socket would block the game thread in
+  // recv() whenever the peer has nothing to send. Mirror the Windows behaviour.
+  {
+    const int listener_flags = fcntl(static_cast<int>(native_handle_), F_GETFL, 0);
+    if (listener_flags >= 0 && (listener_flags & O_NONBLOCK)) {
+      const int accepted_flags = fcntl(static_cast<int>(ret), F_GETFL, 0);
+      if (accepted_flags >= 0) {
+        fcntl(static_cast<int>(ret), F_SETFL, accepted_flags | O_NONBLOCK);
+      }
+    }
+  }
+#endif
 
   // Create a kernel object to represent the new socket, and copy parameters
   // over.
@@ -226,7 +381,10 @@ int XSocket::SendTo(uint8_t* buf, uint32_t buf_len, uint32_t flags, N_XSOCKADDR_
   }
   */
 
-  sockaddr_in nto;
+  sockaddr_in nto{};
+#if defined(__APPLE__)
+  nto.sin_len = sizeof(nto);
+#endif
   if (to) {
     nto.sin_addr.s_addr = to->sin_addr;
     nto.sin_family = to->sin_family;

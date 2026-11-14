@@ -17,14 +17,30 @@
 #include <rex/system/kernel_state.h>
 #include <rex/system/xam/user_profile.h>
 
+#include <rex/cvar.h>
+
+REXCVAR_DEFINE_BOOL(fake_xbox_live, false, "Kernel",
+                    "Report the profile as signed in to Xbox Live (for titles whose "
+                    "system-link play goes through their online menus); can change at run time");
+REXCVAR_DEFINE_STRING(user_name, "", "Kernel",
+                      "Profile name (gamertag); empty = \"User\". Can change at run time");
+
 namespace rex {
 namespace system {
 namespace xam {
+
+std::string UserProfile::name() const {
+  const std::string& name = REXCVAR_GET(user_name);
+  return name.empty() ? name_ : name;
+}
+
+uint32_t UserProfile::signin_state() const { return REXCVAR_GET(fake_xbox_live) ? 2 : 1; }
 
 UserProfile::UserProfile() {
   // 58410A1F checks the user XUID against a mask of 0x00C0000000000000 (3<<54),
   // if non-zero, it prevents the user from playing the game.
   // "You do not have permissions to perform this operation."
+  // The XUID stays fixed: saved content is stored per XUID.
   xuid_ = 0xB13EBABEBABEBABE;
   name_ = "User";
 
