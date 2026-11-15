@@ -1080,7 +1080,8 @@ class PosixCondition<Thread> : public PosixConditionBase {
         pthread_setname_np(std::string(name).c_str());
       }
 #else
-      pthread_setname_np(thread_, std::string(name).c_str());
+      // Linux limits names to 15 characters and rejects longer ones outright.
+      pthread_setname_np(thread_, std::string(name).substr(0, 15).c_str());
 #endif
 #if REX_PLATFORM_ANDROID
       SetAndroidPreAPI26Name(name);
@@ -2089,7 +2090,8 @@ void SetCurrentThreadName(const std::string_view name) {
 #if defined(__APPLE__)
   pthread_setname_np(std::string(name).c_str());
 #else
-  pthread_setname_np(pthread_self(), std::string(name).c_str());
+  // Linux limits names to 15 characters and rejects longer ones outright.
+  pthread_setname_np(pthread_self(), std::string(name).substr(0, 15).c_str());
 #endif
 #if REX_PLATFORM_ANDROID
   if (!g_android_pthread_getname_np && current_thread) {
