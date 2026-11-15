@@ -129,6 +129,38 @@ function (rexglue_cpu_flags out_var)
   )
 endfunction ()
 
+# _rexglue_ld_wrapper(<out_var> <lld>)
+# Sets <out_var> to a wrapper around <lld> that sorts the .eh_frame_hdr search table of each binary
+# it links (rexglue_ld_wrapper.cpp): lld 21 leaves it unsorted when large code model FDEs are
+# mixed with the startup objects' ones, and every thrown exception then ends in std::terminate.
+# The wrapper is compiled once per build tree, at configure time, so it exists before any link.
+function (_rexglue_ld_wrapper out_var lld)
+  set(source "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/rexglue_ld_wrapper.cpp")
+  set(wrapper "${CMAKE_BINARY_DIR}/rexglue-ld")
+  file(SHA256 "${source}" source_hash)
+  set(key "${lld};${source_hash};${CMAKE_CXX_COMPILER}")
+  if (NOT EXISTS "${wrapper}" OR NOT "${REXGLUE_LD_WRAPPER_KEY}" STREQUAL "${key}")
+    execute_process(
+      COMMAND "${CMAKE_CXX_COMPILER}" -std=c++20 -O2 "-DREXGLUE_REAL_LD=\"${lld}\"" "${source}" -o
+              "${wrapper}"
+      RESULT_VARIABLE result
+      OUTPUT_VARIABLE output
+      ERROR_VARIABLE output
+    )
+    if (NOT result EQUAL 0)
+      message(FATAL_ERROR "rexglue: could not build the linker wrapper:\n${output}")
+    endif ()
+    set(REXGLUE_LD_WRAPPER_KEY
+        "${key}"
+        CACHE INTERNAL "What the linker wrapper was built from"
+    )
+  endif ()
+  set(${out_var}
+      "${wrapper}"
+      PARENT_SCOPE
+  )
+endfunction ()
+
 # rexglue_link_flags(<out_var>)
 # The link flags of every ReXGlue binary, the only place they are defined. The SDK applies them to
 # its own targets with add_link_options, and rexglue_apply_target_settings applies them to the
@@ -145,8 +177,9 @@ function (rexglue_link_flags out_var)
                           "Install lld-20 (sudo apt install lld-20) and configure again."
       )
     endif ()
+    _rexglue_ld_wrapper(linker "${REXGLUE_LLD}")
     if (CMAKE_CXX_COMPILER_ID STREQUAL "Clang")
-      list(APPEND flags "--ld-path=${REXGLUE_LLD}")
+      list(APPEND flags "--ld-path=${linker}")
     else ()
       list(APPEND flags -fuse-ld=lld)
     endif ()
