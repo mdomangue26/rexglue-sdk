@@ -10,6 +10,7 @@
 
 #pragma once
 
+#include <functional>
 #include <vector>
 
 #include <rex/platform/lock_order.h>
@@ -19,9 +20,15 @@
 
 namespace rex::kernel {
 
+class KernelSettings;
+
 class NotificationBroadcaster final : public INotificationBroadcaster {
  public:
-  explicit NotificationBroadcaster(ObjectTable& table);
+  /**
+   * @param table The object table the listeners live in.
+   * @param settings Returns the kernel settings, or null when there are none.
+   */
+  NotificationBroadcaster(ObjectTable& table, std::function<const KernelSettings*()> settings);
 
   [[nodiscard]] Result<X_HANDLE> AddNotifyListener(u64 mask, u32 max_version) override;
   void BroadcastNotification(XNotificationID id, u32 data) override;
@@ -33,6 +40,7 @@ class NotificationBroadcaster final : public INotificationBroadcaster {
   void RegisterNotifyListener(u32 address, NotifyListenerObject& listener);
 
   ObjectTable& table_;
+  std::function<const KernelSettings*()> settings_;
   rex::platform::RankedMutex mutex_{rex::platform::LockRank::kLeaf};
   /**
    * Guest addresses of the listener bodies. A broadcast drops one entry per address whose object
@@ -40,6 +48,7 @@ class NotificationBroadcaster final : public INotificationBroadcaster {
    */
   std::vector<u32> listeners_;
   bool has_notified_startup_ = false;
+  bool has_notified_live_startup_ = false;
 };
 
 }  // namespace rex::kernel

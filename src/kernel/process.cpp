@@ -47,6 +47,7 @@
 #include "kernel/thread_wait.h"
 #include "kernel/guest_stack.h"
 #include "kernel/settings_access.h"
+#include "kernel/rexkernel_module.h"
 #include "kernel/title_state.h"
 #include <rex/kernel/types/xex.h>
 #include <rex/xam/title_lifecycle.h>
@@ -59,7 +60,11 @@ Result<void> kernel::TitleState::CreateSubsystems() {
   CreateWorkspace(WorkspaceHeap::ResolveSize(0));
   thread_registry_ = std::make_unique<kernel::ThreadRegistry>(owner_, *object_table_);
   module_registry_ = std::make_unique<kernel::ModuleRegistry>(owner_, *object_table_);
-  notifier_ = std::make_unique<kernel::NotificationBroadcaster>(*object_table_);
+  notifier_ = std::make_unique<kernel::NotificationBroadcaster>(
+      *object_table_, []() -> const KernelSettings* {
+        const KernelServices* services = GetKernelServices();
+        return services ? services->kernel_settings : nullptr;
+      });
   dispatcher_ = std::make_unique<kernel::Dispatcher>(owner_);
   BeginServing();
   REX_TRY_VOID(CreateXAM());

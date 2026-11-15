@@ -262,12 +262,17 @@ class UserProfile {
 
   u64 GetXUID() const { return xuid_; }
 
+  /** The profile name. Saves are stored under it, so it never changes. */
   std::string GetName() const { return name_; }
 
+  /** The gamertag the title sees: kernel.user_name when set, else the profile name. */
+  REX_XAM_API std::string GetGamertag() const;
+
   /**
-   * @return Always 1.
+   * @return 2 (signed in to Xbox Live) while kernel.fake_xbox_live is on, else 1 (signed in
+   * locally). Titles' online menus need 2.
    */
-  u32 GetSigninState() const { return 1; }
+  REX_XAM_API u32 GetSigninState() const;
 
   /**
    * Returns the profile type bits that the XUID query matches against its type mask. It is always

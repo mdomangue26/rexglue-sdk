@@ -34,7 +34,17 @@ struct XAMSettings {
   Setting<bool>* headless = nullptr;    /**< System dialogs answer at once without showing. */
   Setting<u32>* user_country = nullptr; /**< Console country code. */
   Setting<u32>* license_mask = nullptr; /**< Content license mask. */
+  Setting<bool>* fake_xbox_live = nullptr;     /**< Report a profile signed in to Xbox Live. */
+  Setting<std::string>* user_name = nullptr;   /**< The gamertag, empty for the profile name. */
+  Setting<bool>* net_log = nullptr;            /**< Log network, sign in and notify calls. */
+  Setting<bool>* xam_message_log = nullptr;    /**< Log XAM app messages. */
 };
+
+/** Reports whether kernel.fake_xbox_live is on. */
+bool IsFakeXboxLive();
+
+/** Reports whether kernel.net_log is on. */
+bool IsNetLogEnabled();
 
 /** Returns the settings the XAM exports read. */
 const XAMSettings& GetXAMSettings();

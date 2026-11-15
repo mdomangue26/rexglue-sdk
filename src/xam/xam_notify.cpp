@@ -9,6 +9,7 @@
  * @modified    Tom Clay, 2026 - Adapted for ReXGlue runtime
  */
 
+#include "xam/xam_module.h"
 #include "xam/xam_state.h"
 #include "xam/xam_ui.h"
 #include <rex/logging/log_category.h>
@@ -43,6 +44,10 @@ u32 XamNotifyCreateListener(u64 mask, u32 is_system, u32 max_version) {
   REXXAM_DEBUG(
       "XamNotifyCreateListener(mask={:#018x}, is_system={}, max_version={}) -> handle={:08X}", mask,
       is_system, max_version, handle);
+  if (IsNetLogEnabled()) {
+    REXXAM_INFO("[net] XamNotifyCreateListener mask {:016X} max_version {} -> {:08X}", mask,
+                max_version, handle);
+  }
 
   return handle;
 }
@@ -88,6 +93,10 @@ u32 XNotifyGetNext_entry(u32 handle, u32 match_id, MappedU32 id_ptr, MappedU32 p
   if (dequeued) {
     REXXAM_DEV("XNotifyGetNext({:08X}, {:08X}) -> id={:#x}, param={}", static_cast<u32>(handle),
                static_cast<u32>(match_id), id, param);
+    if (IsNetLogEnabled()) {
+      REXXAM_INFO("[net] XNotifyGetNext handle {:08X} match {:08X} -> id {:08X} param {:08X}",
+                  static_cast<u32>(handle), static_cast<u32>(match_id), id, param);
+    }
   }
   return dequeued ? 1 : 0;
 }

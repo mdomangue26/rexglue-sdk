@@ -2,6 +2,9 @@
 
 #include <algorithm>
 #include <mutex>
+#include <utility>
+
+#include <rex/kernel/kernel_settings.h>
 
 #include <rex/logging/log_category.h>
 #include <rex/kernel/object/notification_broadcaster.h>
@@ -9,7 +12,9 @@
 
 namespace rex::kernel {
 
-NotificationBroadcaster::NotificationBroadcaster(ObjectTable& table) : table_(table) {}
+NotificationBroadcaster::NotificationBroadcaster(ObjectTable& table,
+                                                 std::function<const KernelSettings*()> settings)
+    : table_(table), settings_(std::move(settings)) {}
 
 Result<X_HANDLE> NotificationBroadcaster::AddNotifyListener(u64 mask, u32 max_version) {
   ObjectBlock block = table_.AllocateObjectBlock(
@@ -41,12 +46,39 @@ void NotificationBroadcaster::RegisterNotifyListener(u32 address, NotifyListener
     listener.Enqueue(0x00000013, 0);
     listener.Enqueue(0x00000013, 0);
   }
+
+  const KernelSettings* settings = settings_ ? settings_() : nullptr;
+  const bool net_log = settings && settings->net_log.Get();
+  if (net_log) {
+    REXSYS_INFO("[net] RegisterNotifyListener mask={:016X} live_sent={}", listener.mask,
+                has_notified_live_startup_);
+  }
+
+  // Xbox Live startup notifications. Without "live connection changed" (0x02000001), titles such
+  // as 4E4D07D3 get stuck in their online menus waiting for the sign in to complete.
+  if (!has_notified_live_startup_ && listener.mask & 0x00000002) {
+    has_notified_live_startup_ = true;
+    const bool live = settings && settings->fake_xbox_live.Get();
+    listener.Enqueue(0x02000001, live ? 0x001510F0u : 0x001510F1u);
+    listener.Enqueue(0x02000009, 0);
+  }
+
+  // A listener for both system and Live events (mask 3) also expects a sign in changed event
+  // once the Live sign in is done; without it titles such as 4D5307D4 never finish "signing in".
+  if (listener.mask == 0x00000003) {
+    listener.Enqueue(0x0000000A, 1);
+  }
 }
 
 void NotificationBroadcaster::BroadcastNotification(XNotificationID id, u32 data) {
   std::vector<u32> snapshot;
   {
     std::lock_guard lock(mutex_);
+    if (const KernelSettings* settings = settings_ ? settings_() : nullptr;
+        settings && settings->net_log.Get()) {
+      REXSYS_INFO("[net] BroadcastNotification id={:08X} data={} to {} listeners",
+                  static_cast<u32>(id), data, listeners_.size());
+    }
     snapshot = listeners_;
   }
   REXSYS_DEBUG("BroadcastNotification(id={:#x}, data={}) to {} listeners", static_cast<u32>(id),

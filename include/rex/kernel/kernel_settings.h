@@ -28,6 +28,15 @@ class REX_KERNEL_API KernelSettings final : public SettingOwner {
               kLockedInGame);
   REX_SETTING(std::string, debug_text_encoding, "utf8",
               "Encoding of narrow debug text of the title", Allowed("utf8", "shift_jis"));
+  REX_SETTING(bool, fake_xbox_live, false,
+              "Report the profile as signed in to Xbox Live, with every privilege and the LAN "
+              "address as the title address, for titles whose system link play goes through "
+              "their online menus. Can change while the title runs");
+  REX_SETTING(std::string, user_name, "",
+              "Gamertag the title sees, empty for the profile name. Can change while the title "
+              "runs; saves stay under the profile name");
+  REX_SETTING(bool, net_log, false, "Log the title's network, sign in and notification calls");
+  REX_SETTING(bool, xam_message_log, false, "Log every XAM app message and its result");
 
   KernelSettings();
 };
