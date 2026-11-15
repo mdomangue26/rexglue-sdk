@@ -10,6 +10,7 @@
 
 #pragma once
 
+#include <chrono>
 #include <rex/driver.h>
 #include <rex/platform/native_window.h>
 #include <rex/overlay_renderer.h>
@@ -26,6 +27,10 @@ inline constexpr memory::Tag kGPU{3};
 
 struct FrameStatus {
   bool new_frame = false; /**< The title finished a frame since the last call. */
+  /** When the latest guest vblank was due, or the epoch when the driver has none. */
+  std::chrono::steady_clock::time_point vblank_time{};
+  /** The guest vblank period, or zero when the driver has none. */
+  std::chrono::steady_clock::duration vblank_period{};
 };
 
 class IXenosGraphicsDriver;

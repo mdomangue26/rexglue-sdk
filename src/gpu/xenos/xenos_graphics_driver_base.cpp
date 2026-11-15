@@ -171,10 +171,22 @@ Result<void> XenosGraphicsDriverBase::AttachTitle(const TitleInfo& info, IPhysic
               : no_vsync_interval_ticks;
       ApplyVblankInterval(Clock::QueryGuestTickCount(), last_frame_time, scheduled_interval,
                           interval_ticks);
-      DeliverVblanks(
+      const u32 delivered = DeliverVblanks(
           Clock::QueryGuestTickCount(), last_frame_time, interval_ticks, kMaxVblankCatchUp,
           [this] { MarkVblank(); }, [this] { return vsync_worker_running_.load(); });
       const u64 current_time = Clock::QueryGuestTickCount();
+      if (delivered) {
+        // Record when the latest vblank was due, not when this thread woke up, for the present
+        // thread's pacing.
+        const u64 late_ticks = current_time > last_frame_time ? current_time - last_frame_time : 0;
+        const auto due = std::chrono::steady_clock::now() -
+                         std::chrono::nanoseconds(
+                             static_cast<i64>(static_cast<f64>(late_ticks) * nanoseconds_per_tick));
+        std::lock_guard lock(frame_mutex_);
+        vblank_time_ = due;
+        vblank_period_ = std::chrono::nanoseconds(
+            static_cast<i64>(static_cast<f64>(interval_ticks) * nanoseconds_per_tick));
+      }
       const u64 next_time = last_frame_time + interval_ticks;
       const u64 remaining_ticks = next_time > current_time ? next_time - current_time : 0;
       rex::platform::SleepFor(std::min<std::chrono::nanoseconds>(
@@ -200,6 +212,11 @@ Result<void> XenosGraphicsDriverBase::AttachTitle(const TitleInfo& info, IPhysic
 void XenosGraphicsDriverBase::DetachTitle() {
   vsync_worker_running_ = false;
   vsync_worker_thread_ = ScopeGuard();
+  {
+    std::lock_guard lock(frame_mutex_);
+    vblank_time_ = {};
+    vblank_period_ = {};
+  }
 
   if (command_processor_) {
     command_processor_->Shutdown();
@@ -281,6 +298,8 @@ FrameStatus XenosGraphicsDriverBase::WaitForFrame(u32 timeout_ms) {
   FrameStatus status;
   status.new_frame = swap_count_ != swap_seen_;
   swap_seen_ = swap_count_;
+  status.vblank_time = vblank_time_;
+  status.vblank_period = vblank_period_;
   return status;
 }
 
@@ -304,6 +323,12 @@ void XenosGraphicsDriverBase::MarkVblank() {
   }
 
   DispatchInterruptCallback(0, 2);
+
+  // The interrupt handler typically releases the flip the command processor is waiting for
+  // (WAIT_REG_MEM on the vsync mailbox): wake it now instead of at its next poll.
+  if (command_processor_) {
+    command_processor_->WakeWaits();
+  }
 }
 
 void XenosGraphicsDriverBase::ClearCaches() {
