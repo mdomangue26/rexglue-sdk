@@ -13,6 +13,7 @@
 
 #include <atomic>
 #include <bit>
+#include <chrono>
 #include <condition_variable>
 #include <cstring>
 #include <memory>
@@ -415,6 +416,15 @@ class REX_GPU_XENOS_API CommandProcessor : public rex::NonCopyable {
   std::mutex wait_wake_mutex_;
   std::condition_variable wait_wake_cv_;
   u64 wait_wake_epoch_ = 0; /**< Protected by wait_wake_mutex_. */
+
+  // gpu.xenos.cp_frame_stats: per frame (XE_SWAP to XE_SWAP), the time not spent waiting for the
+  // vblank or for new commands. Worker thread only.
+  std::chrono::steady_clock::time_point frame_stats_last_swap_{};
+  std::chrono::steady_clock::duration frame_stats_waited_{};
+  std::chrono::steady_clock::time_point frame_stats_window_start_{};
+  f64 frame_stats_sum_ms_ = 0.0;
+  f64 frame_stats_max_ms_ = 0.0;
+  u32 frame_stats_frames_ = 0;
   ScopeGuard worker_thread_;
   std::atomic<std::thread::id> worker_thread_id_;
 

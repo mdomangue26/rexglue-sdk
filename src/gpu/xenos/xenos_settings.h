@@ -106,6 +106,9 @@ class XenosSettings : public SettingOwner {
               "Sample cube maps with an LOD calculated from the gradients in the shader "
               "instead of passing the gradients to the sampler (avoids GPU hangs on Nvidia)",
               kRestart);
+  REX_SETTING(bool, cp_frame_stats, false,
+              "Log the command processor's working time per frame (XE_SWAP to XE_SWAP minus waits "
+              "for the vblank and for new commands) every 5 seconds");
 
  protected:
   XenosSettings() : SettingOwner("gpu.xenos") {}
