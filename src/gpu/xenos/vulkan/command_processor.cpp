@@ -5971,6 +5971,30 @@ void VulkanCommandProcessor::UpdateSystemConstantValues(
   }
 }
 
+namespace {
+
+/**
+ * Packs the float constants a shader uses (a bitmap of vec4s) into a uniform buffer, one memcpy
+ * per run of consecutive constants. With dynamic constant addressing (skinned meshes) all 256 are
+ * used, which was 256 bit scans and 16 byte copies per draw.
+ */
+u8* CopyFloatConstants(u8* mapping, const u64 map[4], const u32* constants) {
+  for (u32 i = 0; i < 4; ++i) {
+    u64 entry = map[i];
+    while (entry) {
+      const u32 first = static_cast<u32>(std::countr_zero(entry));
+      const u32 count = static_cast<u32>(std::countr_one(entry >> first));
+      const size_t size = sizeof(f32) * 4 * count;
+      std::memcpy(mapping, constants + (i << 8) + (first << 2), size);
+      mapping += size;
+      entry = count + first >= 64 ? 0 : entry & ~(~static_cast<u64>(0) >> (64 - count - first));
+    }
+  }
+  return mapping;
+}
+
+}  // namespace
+
 bool VulkanCommandProcessor::UpdateBindings(const VulkanShader* vertex_shader,
                                             const VulkanShader* pixel_shader) {
 #if REXGPU_FINE_GRAINED_DRAW_SCOPES
@@ -6056,18 +6080,9 @@ bool VulkanCommandProcessor::UpdateBindings(const VulkanShader* vertex_shader,
         return false;
       }
       buffer_info.range = static_cast<VkDeviceSize>(float_constants_size);
-      for (u32 i = 0; i < 4; ++i) {
-        u64 float_constant_map_entry = current_float_constant_map_vertex_[i];
-        u32 float_constant_index;
-        while (rex::bit_scan_forward(float_constant_map_entry, &float_constant_index)) {
-          float_constant_map_entry &= ~(1ull << float_constant_index);
-          std::memcpy(mapping,
-                      &regs[std::to_underlying(xenos::Register::SHADER_CONSTANT_000_X) + (i << 8) +
-                            (float_constant_index << 2)],
-                      sizeof(f32) * 4);
-          mapping += sizeof(f32) * 4;
-        }
-      }
+      mapping = CopyFloatConstants(
+          mapping, current_float_constant_map_vertex_,
+          &regs[std::to_underlying(xenos::Register::SHADER_CONSTANT_000_X)]);
       current_constant_buffers_up_to_date_ |= UINT32_C(1)
                                               << SPIRVShaderTranslator::kConstantBufferFloatVertex;
     }
@@ -6084,18 +6099,9 @@ bool VulkanCommandProcessor::UpdateBindings(const VulkanShader* vertex_shader,
         return false;
       }
       buffer_info.range = static_cast<VkDeviceSize>(float_constants_size);
-      for (u32 i = 0; i < 4; ++i) {
-        u64 float_constant_map_entry = current_float_constant_map_pixel_[i];
-        u32 float_constant_index;
-        while (rex::bit_scan_forward(float_constant_map_entry, &float_constant_index)) {
-          float_constant_map_entry &= ~(1ull << float_constant_index);
-          std::memcpy(mapping,
-                      &regs[std::to_underlying(xenos::Register::SHADER_CONSTANT_256_X) + (i << 8) +
-                            (float_constant_index << 2)],
-                      sizeof(f32) * 4);
-          mapping += sizeof(f32) * 4;
-        }
-      }
+      mapping = CopyFloatConstants(
+          mapping, current_float_constant_map_pixel_,
+          &regs[std::to_underlying(xenos::Register::SHADER_CONSTANT_256_X)]);
       current_constant_buffers_up_to_date_ |= UINT32_C(1)
                                               << SPIRVShaderTranslator::kConstantBufferFloatPixel;
     }

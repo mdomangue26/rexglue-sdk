@@ -278,6 +278,7 @@ void CommandProcessor::WorkerThreadMain() {
     if (write_ptr_index == 0xBAADF00D || read_ptr_index_ == write_ptr_index) {
       REX_PROFILE_SCOPE_TEXT("gpu", "rex::gpu::CommandProcessor::Stall");
       PrepareForWait();
+      const auto idle_start = std::chrono::steady_clock::now();
       do {
         const int wait_time_ms = 5;
         rex::platform::Wait(write_ptr_index_event_.get(), true,
@@ -285,6 +286,7 @@ void CommandProcessor::WorkerThreadMain() {
         write_ptr_index = write_ptr_index_.load();
       } while (worker_running_ && !HasPendingFns() &&
                (write_ptr_index == 0xBAADF00D || read_ptr_index_ == write_ptr_index));
+      frame_stats_waited_ += std::chrono::steady_clock::now() - idle_start;
       ReturnFromWait();
       if (!worker_running_ || HasPendingFns()) {
         continue;
@@ -909,6 +911,30 @@ bool CommandProcessor::ExecutePacketType3_XE_SWAP(memory::RingBuffer* reader,
                                                   [[maybe_unused]] u32 packet, u32 count) {
   REX_PROFILE_SCOPE("gpu");
 
+  if (GetXenosSettings().cp_frame_stats.Get()) {
+    const auto now = std::chrono::steady_clock::now();
+    if (frame_stats_last_swap_ != std::chrono::steady_clock::time_point{}) {
+      const f64 ms =
+          std::chrono::duration<f64, std::milli>(now - frame_stats_last_swap_ - frame_stats_waited_)
+              .count();
+      frame_stats_sum_ms_ += ms;
+      frame_stats_max_ms_ = std::max(frame_stats_max_ms_, ms);
+      ++frame_stats_frames_;
+    } else {
+      frame_stats_window_start_ = now;
+    }
+    frame_stats_last_swap_ = now;
+    frame_stats_waited_ = {};
+    if (now - frame_stats_window_start_ >= std::chrono::seconds(5) && frame_stats_frames_) {
+      REXGPU_INFO("CP frame work: {:.2f} ms avg, {:.2f} ms max over {} frames",
+                  frame_stats_sum_ms_ / frame_stats_frames_, frame_stats_max_ms_,
+                  frame_stats_frames_);
+      frame_stats_sum_ms_ = frame_stats_max_ms_ = 0;
+      frame_stats_frames_ = 0;
+      frame_stats_window_start_ = now;
+    }
+  }
+
 #ifdef REXGLUE_ENABLE_PERF_COUNTERS
   {
     static u64 last_frame_tick = 0;
@@ -1034,9 +1060,13 @@ bool CommandProcessor::ExecutePacketType3_WAIT_REG_MEM(memory::RingBuffer* reade
         } else {
           // Sleep until the next poll, or until something that may have satisfied the wait
           // happened (WakeWaits, for instance after a vblank).
-          std::unique_lock<std::mutex> lock(wait_wake_mutex_);
-          wait_wake_cv_.wait_for(lock, std::chrono::milliseconds(wait / 0x100),
-                                 [&] { return wait_wake_epoch_ != wake_epoch; });
+          const auto wait_start = std::chrono::steady_clock::now();
+          {
+            std::unique_lock<std::mutex> lock(wait_wake_mutex_);
+            wait_wake_cv_.wait_for(lock, std::chrono::milliseconds(wait / 0x100),
+                                   [&] { return wait_wake_epoch_ != wake_epoch; });
+          }
+          frame_stats_waited_ += std::chrono::steady_clock::now() - wait_start;
         }
         rex::platform::SyncMemory();
         ReturnFromWait();
