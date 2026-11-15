@@ -1,6 +1,5 @@
 #include "ui/overlay/debug_overlay.h"
 #include "ui/overlay/overlay_context.h"
-#include <rex/version.h>
 #include <imgui.h>
 
 #include <rex/ui/style.h>
@@ -27,7 +26,7 @@ DebugOverlayDialog::DebugOverlayDialog(const ModuleOverlayContext& context) : co
 
 DebugOverlayDialog::~DebugOverlayDialog() {}
 
-bool DebugOverlayDialog::Draw(ImGuiIO& io) {
+bool DebugOverlayDialog::Draw([[maybe_unused]] ImGuiIO& io) {
   ImGui::SetNextWindowPos(ImVec2(10, 10), ImGuiCond_FirstUseEver);
 #ifdef REXGLUE_ENABLE_PERF_COUNTERS
   ImGui::SetNextWindowSize(ImVec2(280, 280), ImGuiCond_FirstUseEver);
@@ -77,21 +76,6 @@ bool DebugOverlayDialog::Draw(ImGuiIO& io) {
   }
   ImGui::End();
 
-  auto text_size = ImGui::CalcTextSize(rex::GetBuildStamp());
-  f32 padding = ImGui::GetStyle().WindowPadding.x * 2.0f;
-  f32 bottom_offset = io.DisplaySize.y * 0.03f;
-  ImGui::SetNextWindowPos(ImVec2((io.DisplaySize.x - text_size.x - padding) * 0.5f,
-                                 io.DisplaySize.y - text_size.y - bottom_offset));
-  ImGui::SetNextWindowSize(ImVec2(0, 0));
-  ImGui::PushStyleColor(ImGuiCol_Text, ToImVec4(context_.base.ui.GetStyle().debug.muted_text));
-  if (ImGui::Begin("##watermark", nullptr,
-                   ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoBackground |
-                       ImGuiWindowFlags_NoInputs | ImGuiWindowFlags_NoNav |
-                       ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_AlwaysAutoResize)) {
-    ImGui::TextUnformatted(rex::GetBuildStamp());
-  }
-  ImGui::End();
-  ImGui::PopStyleColor();
   return true;
 }
 
