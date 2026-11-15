@@ -16,7 +16,9 @@
 #include <atomic>
 #include <cctype>
 #include <mutex>
+#include <optional>
 #include <string>
+#include <string_view>
 #include <system_error>
 #include <tuple>
 #include <utility>
@@ -406,6 +408,86 @@ void SDL3InputDriver::State::Pump() const {
 
 SDL3InputDriver::SDL3InputDriver() : SettingOwner("hid.sdl") {}
 
+namespace {
+
+/** A physical input for the padbind settings: a button, or trigger 1 = left, 2 = right. */
+struct PadInput {
+  u16 button;
+  int trigger;
+};
+constexpr std::pair<std::string_view, PadInput> kPadInputs[] = {
+    {"A", {kPadA, 0}},
+    {"B", {kPadB, 0}},
+    {"X", {kPadX, 0}},
+    {"Y", {kPadY, 0}},
+    {"LB", {kPadLeftShoulder, 0}},
+    {"RB", {kPadRightShoulder, 0}},
+    {"LT", {0, 1}},
+    {"RT", {0, 2}},
+    {"Back", {kPadBack, 0}},
+    {"Start", {kPadStart, 0}},
+    {"LS", {kPadLeftThumb, 0}},
+    {"RS", {kPadRightThumb, 0}},
+    {"Up", {kPadDPadUp, 0}},
+    {"Down", {kPadDPadDown, 0}},
+    {"Left", {kPadDPadLeft, 0}},
+    {"Right", {kPadDPadRight, 0}},
+};
+
+/** @return The input a padbind value names, ignoring case, or nothing for None or unknown. */
+std::optional<PadInput> ParsePadInput(std::string_view name) {
+  for (const auto& [input_name, input] : kPadInputs) {
+    if (std::ranges::equal(input_name, name, [](char a, char b) {
+          return std::tolower(static_cast<unsigned char>(a)) ==
+                 std::tolower(static_cast<unsigned char>(b));
+        })) {
+      return input;
+    }
+  }
+  return std::nullopt;
+}
+
+}  // namespace
+
+void SDL3InputDriver::RemapPad(PadState& pad) const {
+  const std::string binds[] = {
+      padbind_a.Get(),     padbind_b.Get(),  padbind_x.Get(),     padbind_y.Get(),
+      padbind_lb.Get(),    padbind_rb.Get(), padbind_lt.Get(),    padbind_rt.Get(),
+      padbind_back.Get(),  padbind_start.Get(), padbind_ls.Get(), padbind_rs.Get(),
+      padbind_up.Get(),    padbind_down.Get(), padbind_left.Get(), padbind_right.Get()};
+  static_assert(std::size(binds) == std::size(kPadInputs));
+  bool identity = true;
+  for (size_t i = 0; i < std::size(kPadInputs) && identity; ++i) {
+    identity = binds[i] == kPadInputs[i].first;
+  }
+  if (identity) {
+    return;
+  }
+  constexpr u8 kTriggerThreshold = 30;  // XINPUT_GAMEPAD_TRIGGER_THRESHOLD
+  // The guide button and the unused bits pass through.
+  u16 buttons = pad.buttons & ~static_cast<u16>(0xF3FF);
+  u8 triggers[3] = {0, 0, 0};
+  for (size_t i = 0; i < std::size(kPadInputs); ++i) {
+    const PadInput& from = kPadInputs[i].second;
+    const u8 value = from.trigger == 1             ? pad.left_trigger
+                     : from.trigger == 2           ? pad.right_trigger
+                     : (pad.buttons & from.button) ? 255
+                                                   : 0;
+    const std::optional<PadInput> to = ParsePadInput(binds[i]);
+    if (!to || !value) {
+      continue;
+    }
+    if (to->trigger) {
+      triggers[to->trigger] = std::max(triggers[to->trigger], value);
+    } else if (value > kTriggerThreshold) {
+      buttons |= to->button;
+    }
+  }
+  pad.buttons = buttons;
+  pad.left_trigger = triggers[1];
+  pad.right_trigger = triggers[2];
+}
+
 std::string_view SDL3InputDriver::GetName() const {
   return "sdl3";
 }
@@ -545,7 +627,9 @@ Result<PadState> SDL3InputDriver::GetDeviceState(PadDeviceID id) {
   if (!controller) {
     return std::unexpected(NotConnected());
   }
-  return controller->state;
+  PadState state = controller->state;
+  RemapPad(state);
+  return state;
 }
 
 u16 SDL3InputDriver::TakeDevicePresses(PadDeviceID id) {
@@ -557,7 +641,11 @@ u16 SDL3InputDriver::TakeDevicePresses(PadDeviceID id) {
   if (!controller) {
     return 0;
   }
-  return std::exchange(controller->presses, u16{0});
+  // Through the same remapping as the state, or a tap would press the unmapped button as well.
+  PadState taps;
+  taps.buttons = std::exchange(controller->presses, u16{0});
+  RemapPad(taps);
+  return taps.buttons;
 }
 
 Result<PadCapabilities> SDL3InputDriver::GetDeviceCapabilities(PadDeviceID id) {
