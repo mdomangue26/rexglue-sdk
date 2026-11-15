@@ -370,6 +370,18 @@ bool VulkanRenderTargetCache::Initialize(u32 shared_memory_binding_count) {
     }
   }
 
+  // The path can differ from gpu.vulkan.render_target_path: FSI falls back to host render targets
+  // on devices without fragment shader interlock, and the other way round for bit exactness.
+  REXGPU_INFO(
+      "EDRAM path: {} (requested \"{}\"; {}: fragment shader interlock {}, FSI path {})",
+      path_ == Path::kPixelShaderInterlock ? "fsi" : "host render targets",
+      command_processor_.GetVulkanSettings().render_target_path.Get(),
+      static_cast<const char*>(device_properties.deviceName),
+      device_properties.fragmentShaderSampleInterlock || device_properties.fragmentShaderPixelInterlock
+          ? "yes"
+          : "no",
+      fsi_path_supported ? "supported" : "not supported");
+
   VkDescriptorSetLayoutBinding descriptor_set_layout_bindings[2];
   descriptor_set_layout_bindings[0].binding = 0;
   descriptor_set_layout_bindings[0].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
