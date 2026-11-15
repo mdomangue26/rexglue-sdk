@@ -18,7 +18,24 @@
 #include <rex/xam/content_manager.h>
 #include <rex/xam/user_profile.h>
 
+#include "xam/xam_module.h"
+
 namespace rex::xam {
+
+std::string UserProfile::GetGamertag() const {
+  const XAMSettings& settings = GetXAMSettings();
+  if (settings.user_name) {
+    std::string name = settings.user_name->Get();
+    if (!name.empty()) {
+      return name;
+    }
+  }
+  return name_;
+}
+
+u32 UserProfile::GetSigninState() const {
+  return IsFakeXboxLive() ? 2 : 1;
+}
 
 UserProfile::UserProfile() {
   // A title rejects any XUID with bits 54 or 55 set (mask 0x00C0000000000000).

@@ -43,6 +43,7 @@
 #include <netinet/in.h>
 #include <netinet/ip.h>
 #include <netinet/tcp.h>
+#include <sys/ioctl.h>
 #include <sys/socket.h>
 #endif
 
@@ -360,11 +361,18 @@ kernel::X_STATUS SocketObject::SetOption(u32 level, u32 optname, void* optval_pt
   if (!rule || rule->read_only) {
     return kernel::X_STATUS_NOT_SUPPORTED;
   }
+  u32 word = 0;
   if (optlen < kGuestOptionSize) {
-    return kernel::X_STATUS_BUFFER_TOO_SMALL;
+    // Some titles pass a BOOL as a single byte; any non-zero byte is true.
+    if (rule->type != OptionType::kBool || optlen == 0) {
+      return kernel::X_STATUS_BUFFER_TOO_SMALL;
+    }
+    for (u32 i = 0; i < optlen; ++i) {
+      word |= static_cast<const u8*>(optval_ptr)[i];
+    }
+  } else {
+    word = memory::load<be_u32>(static_cast<const u8*>(optval_ptr));
   }
-
-  const u32 word = memory::load<be_u32>(static_cast<const u8*>(optval_ptr));
   int ret = 0;
   switch (rule->type) {
     case OptionType::kInt: {
@@ -375,6 +383,13 @@ kernel::X_STATUS SocketObject::SetOption(u32 level, u32 optname, void* optval_pt
     case OptionType::kBool: {
       const i32 value = word != 0 ? 1 : 0;
       ret = socket.SetOption(rule->host_level, rule->host_name, &value, sizeof(value));
+#if !REX_PLATFORM_WIN32 && defined(SO_REUSEPORT)
+      // WinSock's SO_REUSEADDR lets several sockets bind the same address and port (P2P titles
+      // open one per peer); POSIX hosts need SO_REUSEPORT for that.
+      if (ret >= 0 && value && rule->host_name == SO_REUSEADDR) {
+        socket.SetOption(SOL_SOCKET, SO_REUSEPORT, &value, sizeof(value));
+      }
+#endif
       break;
     }
     case OptionType::kNoDelay:
@@ -483,6 +498,24 @@ kernel::X_STATUS SocketObject::IOControl(u32 cmd, u8* arg_ptr) {
     u32 value = 0;
     std::memcpy(&value, arg_ptr, sizeof(value));
     nonblocking = value != 0;
+    return kernel::X_STATUS_SUCCESS;
+  }
+
+  // The guest uses WinSock's command numbers and reads the result big endian.
+  constexpr u32 kFIONREAD = 0x4004667F;
+  constexpr u32 kSIOCATMARK = 0x40047307;
+  if ((cmd == kFIONREAD || cmd == kSIOCATMARK) && arg_ptr) {
+#if REX_PLATFORM_WIN32
+    u_long value = 0;
+    const long host_cmd = cmd == kFIONREAD ? FIONREAD : SIOCATMARK;
+#else
+    int value = 0;
+    const unsigned long host_cmd = cmd == kFIONREAD ? FIONREAD : SIOCATMARK;
+#endif
+    if (socket.IOCTL(static_cast<u32>(host_cmd), reinterpret_cast<u8*>(&value)) < 0) {
+      return kernel::X_STATUS_UNSUCCESSFUL;
+    }
+    memory::store<be_u32>(arg_ptr, static_cast<u32>(value));
     return kernel::X_STATUS_SUCCESS;
   }
 

@@ -179,6 +179,25 @@ kernel::X_HRESULT XGIApp::DispatchMessageSync(u32 message, u32 buffer_ptr, u32 b
                    user_count, xuid_array_ptr, user_index_array, private_slots_array);
       return kernel::X_E_SUCCESS;
     }
+    case 0x000B0013: {
+      // XGISessionLeave, the same layout as join. Failing it left The Bigs 2's host on "Exiting
+      // match, please wait" forever.
+      REX_ASSERT(!buffer_length || buffer_length == 20);
+      struct {
+        be_u32 session_ptr;
+        be_u32 user_count;
+        be_u32 xuid_array_ptr;
+        be_u32 user_index_array;
+        be_u32 unused;
+      }* args = membase_.TranslateVirtual<decltype(args)>(buffer_ptr);
+      REX_STATIC_ASSERT_SIZE(decltype(*args), 20);
+      const bool is_local = args->xuid_array_ptr == 0;
+      REXXAM_DEBUG("{}({:08X}, {}, {:08X})",
+                   is_local ? "XGISessionLeaveLocal" : "XGISessionLeaveRemote",
+                   static_cast<u32>(args->session_ptr), static_cast<u32>(args->user_count),
+                   static_cast<u32>(args->xuid_array_ptr));
+      return kernel::X_E_SUCCESS;
+    }
     case 0x000B0014: {
       REX_ASSERT(!buffer_length || buffer_length == 16);
 

@@ -49,6 +49,14 @@ const XAMSettings& GetXAMSettings() {
   return g_settings;
 }
 
+bool IsFakeXboxLive() {
+  return g_settings.fake_xbox_live && g_settings.fake_xbox_live->Get();
+}
+
+bool IsNetLogEnabled() {
+  return g_settings.net_log && g_settings.net_log->Get();
+}
+
 std::string_view XAMModule::GetName() const {
   return "rexxam";
 }
@@ -87,6 +95,26 @@ Result<void> XAMModule::Init() {
     return Err(license_mask.error());
   }
   found.license_mask = *license_mask;
+  auto fake_xbox_live = FindSetting<bool>(*settings_, "kernel.fake_xbox_live");
+  if (!fake_xbox_live) {
+    return Err(fake_xbox_live.error());
+  }
+  found.fake_xbox_live = *fake_xbox_live;
+  auto user_name = FindSetting<std::string>(*settings_, "kernel.user_name");
+  if (!user_name) {
+    return Err(user_name.error());
+  }
+  found.user_name = *user_name;
+  auto net_log = FindSetting<bool>(*settings_, "kernel.net_log");
+  if (!net_log) {
+    return Err(net_log.error());
+  }
+  found.net_log = *net_log;
+  auto xam_message_log = FindSetting<bool>(*settings_, "kernel.xam_message_log");
+  if (!xam_message_log) {
+    return Err(xam_message_log.error());
+  }
+  found.xam_message_log = *xam_message_log;
   g_settings = found;
   return {};
 }

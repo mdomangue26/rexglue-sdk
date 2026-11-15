@@ -10,7 +10,10 @@
  */
 
 #include "xam/xam_state.h"
+#include <algorithm>
 #include <cstring>
+#include <string>
+#include <vector>
 
 #include "xam/xam_ui.h"
 #include <rex/logging/log_category.h>
@@ -36,6 +39,7 @@
 #include "xam/stub_log.h"
 #include <rex/kernel/types/content.h>
 #include "xam/xam_bodies.h"
+#include "xam/xam_module.h"
 
 namespace rex {
 namespace xam {
@@ -74,6 +78,9 @@ u32 XamUserGetSigninState_entry(u32 user_index) {
       signin_state = user_profile.GetSigninState();
     }
   }
+  if (IsNetLogEnabled()) {
+    REXXAM_INFO("[net] XamUserGetSigninState({}) -> {}", user_index, signin_state);
+  }
   return signin_state;
 }
 
@@ -101,7 +108,11 @@ i32 XamUserGetSigninInfo_entry(u32 user_index, [[maybe_unused]] u32 flags,
   auto& user_profile = CurrentXAM().GetUserProfile();
   info->xuid = user_profile.GetXUID();
   info->signin_state = user_profile.GetSigninState();
-  rex::string::CopyTruncating(info->name, user_profile.GetName(), rex::CountOf(info->name));
+  rex::string::CopyTruncating(info->name, user_profile.GetGamertag(), rex::CountOf(info->name));
+  if (IsNetLogEnabled()) {
+    REXXAM_INFO("[net] XamUserGetSigninInfo({}) -> state {} xuid {:016X} name '{}'", user_index,
+                static_cast<u32>(info->signin_state), static_cast<u64>(info->xuid), info->name);
+  }
   return kernel::X_E_SUCCESS;
 }
 
@@ -115,7 +126,7 @@ u32 XamUserGetName_entry(u32 user_index, MappedString buffer, u32 buffer_len) {
   }
 
   auto& user_profile = CurrentXAM().GetUserProfile();
-  const auto& user_name = user_profile.GetName();
+  const std::string user_name = user_profile.GetGamertag();
   rex::string::CopyTruncating(buffer, user_name, std::min(buffer_len, static_cast<u32>(16)));
   return kernel::X_E_SUCCESS;
 }
@@ -134,7 +145,7 @@ u32 XamUserGetGamerTag_entry(u32 user_index, MappedWString buffer, u32 buffer_le
   }
 
   auto& user_profile = CurrentXAM().GetUserProfile();
-  auto user_name = rex::string::ToUTF16(user_profile.GetName());
+  auto user_name = rex::string::ToUTF16(user_profile.GetGamertag());
   rex::string::CopyAndSwapTruncating(buffer, user_name, std::min(buffer_len, static_cast<u32>(16)));
   return kernel::X_E_SUCCESS;
 }
@@ -326,7 +337,7 @@ u32 XamUserWriteProfileSettings_entry([[maybe_unused]] u32 title_id, u32 user_in
   return kernel::X_ERROR_SUCCESS;
 }
 
-u32 XamUserCheckPrivilege_entry(u32 user_index, [[maybe_unused]] u32 mask, MappedU32 out_value) {
+u32 XamUserCheckPrivilege_entry(u32 user_index, u32 mask, MappedU32 out_value) {
   // 0xFF is XUSER_INDEX_ANY.
   if (user_index != 0xFF) {
     if (user_index >= 4) {
@@ -338,7 +349,13 @@ u32 XamUserCheckPrivilege_entry(u32 user_index, [[maybe_unused]] u32 mask, Mappe
     }
   }
 
-  *out_value = 0;
+  // Denying everything keeps titles from trying online features. With kernel.fake_xbox_live,
+  // grant whatever the caller asks for.
+  *out_value = IsFakeXboxLive() ? mask : 0;
+  if (IsNetLogEnabled()) {
+    REXXAM_INFO("[net] XamUserCheckPrivilege({}) mask {:08X} -> {:08X}", user_index, mask,
+                static_cast<u32>(*out_value));
+  }
   return kernel::X_ERROR_SUCCESS;
 }
 
@@ -642,17 +659,25 @@ constexpr u32 kStatsColumnSize = 24;
 
 }  // namespace
 
-u32 XamUserCreateStatsEnumerator_entry([[maybe_unused]] u32 title_id, [[maybe_unused]] u32 by_rank,
-                                       [[maybe_unused]] u64 pivot, u32 row_count, u32 spec_count,
-                                       MappedVoid specs_ptr, MappedU32 buffer_size_ptr,
-                                       MappedU32 handle_ptr) {
+// Offline stats read. With no Live service the real call has nothing to return, so a title's
+// per player lookup (The Bigs 2's Game Room names) fails. For an XUID pivot request each view
+// gets one row with that XUID's gamertag and zeroed columns. The name is the local gamertag for
+// the local XUID; another XUID is read as up to 8 name characters (a title's own system link
+// identity), else "Player".
+u32 XamUserCreateStatsEnumerator_entry([[maybe_unused]] u32 title_id, u32 by_rank, u64 pivot,
+                                       u32 row_count, u32 spec_count, MappedVoid specs_ptr,
+                                       MappedU32 buffer_size_ptr, MappedU32 handle_ptr) {
   if (!row_count || row_count > kStatsMaxRows || !spec_count || spec_count > kStatsMaxSpecs ||
       !specs_ptr || !buffer_size_ptr || !handle_ptr) {
     return kernel::X_ERROR_INVALID_PARAMETER;
   }
 
+  struct View {
+    u32 id;
+    std::vector<u16> columns;
+  };
   const u8* specs = specs_ptr.As<const u8*>();
-  std::vector<u32> view_ids;
+  std::vector<View> views;
   u64 buffer_size = kStatsResultsSize;
   for (u32 i = 0; i < spec_count; ++i) {
     const u8* spec = specs + static_cast<size_t>(i) * kStatsSpecSize;
@@ -660,26 +685,80 @@ u32 XamUserCreateStatsEnumerator_entry([[maybe_unused]] u32 title_id, [[maybe_un
     if (column_count > kStatsAttrsInSpec) {
       return kernel::X_ERROR_INVALID_PARAMETER;
     }
-    view_ids.push_back(*reinterpret_cast<const be_u32*>(spec));
+    View view{*reinterpret_cast<const be_u32*>(spec), {}};
+    for (u32 c = 0; c < column_count; ++c) {
+      view.columns.push_back(*reinterpret_cast<const be_u16*>(spec + 8 + c * 2));
+    }
+    views.push_back(std::move(view));
     buffer_size += kStatsViewSize +
                    static_cast<u64>(row_count) * (kStatsRowSize + column_count * kStatsColumnSize);
   }
 
+  std::string pivot_name;
+  const bool pivot_row = !by_rank && pivot;
+  if (pivot_row) {
+    const UserProfile& profile = CurrentXAM().GetUserProfile();
+    if (pivot == profile.GetXUID()) {
+      pivot_name = profile.GetGamertag();
+    } else {
+      for (int i = 7; i >= 0; --i) {
+        const char c = static_cast<char>(pivot >> (8 * i));
+        if (c == 0) {
+          break;
+        }
+        if (c < 0x20 || c > 0x7E) {
+          pivot_name.clear();
+          break;
+        }
+        pivot_name += c;
+      }
+      if (pivot_name.empty()) {
+        pivot_name = "Player";
+      }
+    }
+    if (IsNetLogEnabled()) {
+      REXXAM_INFO("[net] XamUserCreateStatsEnumerator xuid {:016X} -> '{}'", pivot, pivot_name);
+    }
+  }
+
   EnumeratorObject stats(
       1, static_cast<size_t>(buffer_size),
-      [view_ids = std::move(view_ids), delivered = false](u32 buffer_ptr, u8* buffer_data,
-                                                          u32* written_count) mutable -> u32 {
+      [views = std::move(views), pivot_row, pivot, pivot_name, delivered = false](
+          u32 buffer_ptr, u8* buffer_data, u32* written_count) mutable -> u32 {
         if (delivered) {
           return kernel::X_ERROR_NO_MORE_FILES;
         }
         delivered = true;
-        const u32 view_count = static_cast<u32>(view_ids.size());
-        std::memset(buffer_data, 0, kStatsResultsSize + view_count * kStatsViewSize);
+        const u32 view_count = static_cast<u32>(views.size());
+        const u32 rows_offset = kStatsResultsSize + view_count * kStatsViewSize;
+        u32 columns_offset = rows_offset + (pivot_row ? view_count * kStatsRowSize : 0);
+        std::memset(buffer_data, 0, columns_offset);
         *reinterpret_cast<be_u32*>(buffer_data) = view_count;
         *reinterpret_cast<be_u32*>(buffer_data + 4) = buffer_ptr + kStatsResultsSize;
         for (u32 i = 0; i < view_count; ++i) {
-          *reinterpret_cast<be_u32*>(buffer_data + kStatsResultsSize +
-                                     static_cast<size_t>(i) * kStatsViewSize) = view_ids[i];
+          u8* view = buffer_data + kStatsResultsSize + static_cast<size_t>(i) * kStatsViewSize;
+          *reinterpret_cast<be_u32*>(view) = views[i].id;
+          if (!pivot_row) {
+            continue;
+          }
+          const u32 row_offset = rows_offset + i * kStatsRowSize;
+          *reinterpret_cast<be_u32*>(view + 4) = 1;  // total rows
+          *reinterpret_cast<be_u32*>(view + 8) = 1;  // rows returned
+          *reinterpret_cast<be_u32*>(view + 12) = buffer_ptr + row_offset;
+          u8* row = buffer_data + row_offset;
+          *reinterpret_cast<be_u64*>(row) = pivot;
+          *reinterpret_cast<be_u32*>(row + 8) = 1;  // rank
+          std::memcpy(row + 0x18, pivot_name.data(), std::min<size_t>(pivot_name.size(), 15));
+          const u32 column_count = static_cast<u32>(views[i].columns.size());
+          *reinterpret_cast<be_u32*>(row + 0x28) = column_count;
+          *reinterpret_cast<be_u32*>(row + 0x2C) = column_count ? buffer_ptr + columns_offset : 0;
+          for (u16 column_id : views[i].columns) {
+            u8* column = buffer_data + columns_offset;
+            std::memset(column, 0, kStatsColumnSize);
+            *reinterpret_cast<be_u16*>(column) = column_id;
+            *reinterpret_cast<be_u32*>(column + 8) = 1;  // X_USER_DATA_TYPE_INT32, value 0
+            columns_offset += kStatsColumnSize;
+          }
         }
         if (written_count) {
           *written_count = view_count;

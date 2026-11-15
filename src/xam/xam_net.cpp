@@ -41,6 +41,7 @@
 #include "xam/argument_check.h"
 #include "xam/stub_log.h"
 #include "xam/xam_bodies.h"
+#include "xam/xam_module.h"
 #include "xam/xam_state.h"
 
 #if REX_PLATFORM_WIN32
@@ -52,6 +53,7 @@
 #include <arpa/inet.h>
 #include <netinet/in.h>
 #include <netinet/ip.h>
+#include <ifaddrs.h>
 #include <sys/socket.h>
 #endif
 
@@ -129,6 +131,49 @@ void StoreFrom(GuestPtrT<XSOCKADDR_IN> from_ptr, MappedU32 from_len, const Recei
   from.sin_addr = result.from.sin_addr;
   std::memcpy(from_ptr.GetHostPtr(), &from, std::min<u32>(*from_len, sizeof(from)));
   *from_len = result.from_len;
+}
+
+/** The host's LAN IPv4 address in network byte order, loopback when there is none. */
+in_addr GetLanAddress() {
+  in_addr result{};
+#if REX_PLATFORM_WIN32
+  // The address Windows routes outgoing traffic from (a UDP connect sends nothing).
+  const SOCKET s = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+  if (s != INVALID_SOCKET) {
+    sockaddr_in to{};
+    to.sin_family = AF_INET;
+    to.sin_port = htons(9);
+    to.sin_addr.s_addr = htonl(0xC0000201);  // 192.0.2.1 (TEST-NET-1)
+    sockaddr_in me{};
+    int len = sizeof(me);
+    if (connect(s, reinterpret_cast<sockaddr*>(&to), sizeof(to)) == 0 &&
+        getsockname(s, reinterpret_cast<sockaddr*>(&me), &len) == 0) {
+      result = me.sin_addr;
+    }
+    closesocket(s);
+  }
+#else
+  ifaddrs* interfaces = nullptr;
+  if (getifaddrs(&interfaces) == 0) {
+    for (ifaddrs* i = interfaces; i; i = i->ifa_next) {
+      if (!i->ifa_addr || i->ifa_addr->sa_family != AF_INET) {
+        continue;
+      }
+      const auto* address = reinterpret_cast<const sockaddr_in*>(i->ifa_addr);
+      const u32 host_order = ntohl(address->sin_addr.s_addr);
+      if (host_order == 0 || (host_order >> 24) == 127) {
+        continue;
+      }
+      result = address->sin_addr;
+      break;
+    }
+    freeifaddrs(interfaces);
+  }
+#endif
+  if (!result.s_addr) {
+    result.s_addr = htonl(INADDR_LOOPBACK);
+  }
+  return result;
 }
 
 kernel::X_STATUS SetGuestEvent(kernel::X_HANDLE handle) {
@@ -469,9 +514,18 @@ u32 NetDll_WSASendTo_entry([[maybe_unused]] u32 caller, u32 socket_handle,
     combined_buffer_offset += buffers[i].len;
   }
 
-  N_XSOCKADDR_IN native_to(to_ptr);
-  const int sent =
-      socket->SendTo(combined_buffer_mem.data(), combined_buffer_size, flags, &native_to, to_len);
+  // WSASend passes no address: send on the connected socket.
+  N_XSOCKADDR_IN native_to;
+  if (to_ptr) {
+    native_to = *to_ptr;
+  }
+  if (IsNetLogEnabled()) {
+    REXXAM_INFO("[net] WSASendTo socket {} len {} port {} addr {:08X}", socket_handle,
+                combined_buffer_size, to_ptr ? static_cast<u16>(native_to.sin_port) : 0,
+                to_ptr ? static_cast<u32>(native_to.sin_addr) : 0);
+  }
+  const int sent = socket->SendTo(combined_buffer_mem.data(), combined_buffer_size, flags,
+                                  to_ptr ? &native_to : nullptr, to_ptr ? to_len : 0);
   const u32 error = sent == -1 ? CallError(*socket) : 0;
   const u32 bytes = sent == -1 ? 0 : static_cast<u32>(sent);
   if (num_bytes_sent) {
@@ -491,6 +545,23 @@ u32 NetDll_WSASendTo_entry([[maybe_unused]] u32 caller, u32 socket_handle,
     return -1;
   }
   return 0;
+}
+
+/** WSARecv: WSARecvFrom without a source address. */
+u32 NetDll_WSARecv_entry(u32 caller, u32 socket_handle, GuestPtrT<XWSABUF> buffers,
+                         u32 buffer_count, MappedU32 num_bytes_recv, MappedU32 flags_ptr,
+                         GuestPtrT<XWSAOVERLAPPED> overlapped, MappedVoid completion_routine) {
+  return NetDll_WSARecvFrom_entry(caller, socket_handle, buffers, buffer_count, num_bytes_recv,
+                                  flags_ptr, GuestPtrT<XSOCKADDR_IN>(), MappedU32(), overlapped,
+                                  completion_routine);
+}
+
+/** WSASend: WSASendTo on the connected socket. */
+u32 NetDll_WSASend_entry(u32 caller, u32 socket_handle, GuestPtrT<XWSABUF> buffers,
+                         u32 num_buffers, MappedU32 num_bytes_sent, u32 flags,
+                         GuestPtrT<XWSAOVERLAPPED> overlapped, MappedVoid completion_routine) {
+  return NetDll_WSASendTo_entry(caller, socket_handle, buffers, num_buffers, num_bytes_sent, flags,
+                                GuestPtrT<XSOCKADDR_IN>(), 0, overlapped, completion_routine);
 }
 
 /**
@@ -620,15 +691,35 @@ struct XnAddrStatus {
 };
 
 u32 NetDll_XNetGetTitleXnAddr_entry([[maybe_unused]] u32 caller, GuestPtrT<XNADDR> addr_ptr) {
-  addr_ptr->ina.s_addr = htonl(INADDR_LOOPBACK);
-  addr_ptr->inaOnline.s_addr = 0;
-  addr_ptr->wPortOnline = 0;
+  // With kernel.fake_xbox_live the title address is the LAN address, also as the online address,
+  // so peers that exchange XNADDRs (system link through the online menus) can reach each other.
+  const bool fake_live = IsFakeXboxLive();
+  in_addr address{};
+  address.s_addr = htonl(INADDR_LOOPBACK);
+  if (fake_live) {
+    address = GetLanAddress();
+  }
+  addr_ptr->ina.s_addr = address.s_addr;
+  addr_ptr->inaOnline.s_addr = fake_live ? address.s_addr : 0;
+  addr_ptr->wPortOnline = fake_live ? 3074 : 0;
 
   // A zero abEnet makes titles that derive random numbers from it fail.
   std::memset(addr_ptr->abEnet, 0xCC, 6);
 
   std::memset(addr_ptr->abOnline, 0, 20);
+  if (fake_live) {
+    addr_ptr->abOnline[16] = 1;  // SGADDR platform type: Xbox 360
+  }
 
+  if (IsNetLogEnabled()) {
+    REXXAM_INFO("[net] XNetGetTitleXnAddr -> ina={:08X} online={:08X} port={}",
+                static_cast<u32>(addr_ptr->ina.s_addr), static_cast<u32>(addr_ptr->inaOnline.s_addr),
+                static_cast<u16>(addr_ptr->wPortOnline));
+  }
+  if (fake_live) {
+    return XnAddrStatus::kXNetGetXNAddrStatic | XnAddrStatus::kXNetGetXNAddrGateway |
+           XnAddrStatus::kXNetGetXNAddrDNS | XnAddrStatus::kXNetGetXNAddrOnline;
+  }
   return XnAddrStatus::kXNetGetXNAddrStatic;
 }
 
@@ -650,11 +741,34 @@ void NetDll_XNetInAddrToString_entry([[maybe_unused]] u32 caller, [[maybe_unused
   rex::string::CopyTruncating(string_out, "666.666.666.666", string_size);
 }
 
-u32 NetDll_XNetXnAddrToInAddr_entry([[maybe_unused]] u32 caller,
-                                    [[maybe_unused]] GuestPtrT<XNADDR> xn_addr,
-                                    [[maybe_unused]] MappedVoid xid,
-                                    [[maybe_unused]] MappedVoid in_addr) {
-  return 1;
+// Converts an XNADDR to the IN_ADDR a title passes to later socket calls. A title's session
+// code resolves the peer's XNADDR from a session or search result with it and dials the result,
+// so copy the address: both store IPv4 in network byte order in guest memory. The online address
+// wins over the LAN one, as both come with the session info.
+u32 NetDll_XNetXnAddrToInAddr_entry([[maybe_unused]] u32 caller, GuestPtrT<XNADDR> xn_addr,
+                                    [[maybe_unused]] MappedVoid xid, MappedVoid in_addr) {
+  if (!in_addr) {
+    return 1;
+  }
+  u32 raw = 0;
+  if (xn_addr) {
+    std::memcpy(&raw, &xn_addr->inaOnline, sizeof(raw));
+    if (!raw) {
+      std::memcpy(&raw, &xn_addr->ina, sizeof(raw));
+    }
+  }
+  if (!raw) {
+    // Keep the caller from dialing 0.0.0.0 when the XNADDR is empty.
+    struct in_addr loopback{};
+    loopback.s_addr = htonl(INADDR_LOOPBACK);
+    std::memcpy(&raw, &loopback, sizeof(raw));
+  }
+  std::memcpy(in_addr.GetHostPtr(), &raw, sizeof(raw));
+  if (IsNetLogEnabled()) {
+    const auto* b = reinterpret_cast<const u8*>(&raw);
+    REXXAM_INFO("[net] XNetXnAddrToInAddr -> {}.{}.{}.{}", b[0], b[1], b[2], b[3]);
+  }
+  return 0;
 }
 
 u32 NetDll_XNetInAddrToXnAddr_entry([[maybe_unused]] u32 caller,
@@ -677,6 +791,10 @@ struct XEthernetStatus {
 };
 
 u32 NetDll_XNetGetEthernetLinkStatus_entry([[maybe_unused]] u32 caller) {
+  if (IsFakeXboxLive()) {
+    return XEthernetStatus::kXNetEthernetLinkActive | XEthernetStatus::kXNetEthernetLink100Mbps |
+           XEthernetStatus::kXNetEthernetLinkFullDuplex;
+  }
   return 0;
 }
 
@@ -1221,6 +1339,8 @@ REX_XAM_BODY(__imp__NetDll_WSACleanup, rex::xam::NetDll_WSACleanup_entry)
 REX_XAM_BODY(__imp__NetDll_WSAGetLastError, rex::xam::NetDll_WSAGetLastError_entry)
 REX_XAM_BODY(__imp__NetDll_WSARecvFrom, rex::xam::NetDll_WSARecvFrom_entry)
 REX_XAM_BODY(__imp__NetDll_WSASendTo, rex::xam::NetDll_WSASendTo_entry)
+REX_XAM_BODY(__imp__NetDll_WSARecv, rex::xam::NetDll_WSARecv_entry)
+REX_XAM_BODY(__imp__NetDll_WSASend, rex::xam::NetDll_WSASend_entry)
 REX_XAM_BODY(__imp__NetDll_WSAGetOverlappedResult, rex::xam::NetDll_WSAGetOverlappedResult_entry)
 REX_XAM_BODY(__imp__NetDll_WSAWaitForMultipleEvents,
              rex::xam::NetDll_WSAWaitForMultipleEvents_entry)
