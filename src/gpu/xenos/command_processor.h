@@ -13,6 +13,7 @@
 
 #include <atomic>
 #include <bit>
+#include <condition_variable>
 #include <cstring>
 #include <memory>
 #include <mutex>
@@ -96,6 +97,18 @@ class REX_GPU_XENOS_API CommandProcessor : public rex::NonCopyable {
   u32 GetCounter() const { return counter_; }
   void IncrementCounter() {
     CallInThread([this] { counter_++; });
+  }
+
+  /**
+   * Wakes a WAIT_REG_MEM sleeping between polls, for instance after the vblank interrupt handler
+   * released the flip mailbox. Any thread.
+   */
+  void WakeWaits() {
+    {
+      std::lock_guard<std::mutex> lock(wait_wake_mutex_);
+      ++wait_wake_epoch_;
+    }
+    wait_wake_cv_.notify_all();
   }
 
   Shader* GetActiveVertexShader() const { return active_vertex_shader_; }
@@ -375,6 +388,9 @@ class REX_GPU_XENOS_API CommandProcessor : public rex::NonCopyable {
   rex::log::OncePerKey<xenos::RegisterFile::kRegisterCount> unknown_write_once_;
 
   std::atomic<bool> worker_running_;
+  std::mutex wait_wake_mutex_;
+  std::condition_variable wait_wake_cv_;
+  u64 wait_wake_epoch_ = 0; /**< Protected by wait_wake_mutex_. */
   ScopeGuard worker_thread_;
   std::atomic<std::thread::id> worker_thread_id_;
 

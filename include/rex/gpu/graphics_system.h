@@ -39,6 +39,17 @@ class REX_GPU_API GraphicsSettings final : public SettingOwner {
   REX_SETTING(bool, vsync, true, "Wait for vertical blank when presenting");
   REX_SETTING(f64, frame_limit, 0.0, "Most presents per second, 0 for no limit",
               Range{0.0, 1000.0});
+  REX_SETTING(bool, present_pace_to_guest_vblank, true,
+              "Present each title frame a fixed time after the guest vblank it follows, as the "
+              "console's display flip does, instead of as soon as it is finished");
+  // A title that submits its frames 1.5 ms (median) to 3.7 ms (99.9th percentile) after the
+  // vblank fits in 5 ms, about 12 ms less latency than waiting for the next vblank.
+  REX_SETTING(i32, present_pacing_offset_us, 5000,
+              "Present each paced frame this many microseconds after the guest vblank it follows, "
+              "0 for the next vblank. Frames that finish later wait a whole extra vblank",
+              Range{0, 100000});
+  REX_SETTING(bool, present_pacing_stats, false,
+              "Log paced present intervals and vblanks without a new frame every 5 seconds");
   REX_SETTING(i32, resolution_scale_x, 1, "Draw resolution scale X", Range{1, 8}, kRestart);
   REX_SETTING(i32, resolution_scale_y, 1, "Draw resolution scale Y", Range{1, 8}, kRestart);
   REX_SETTING(i32, anisotropic_override, 3,

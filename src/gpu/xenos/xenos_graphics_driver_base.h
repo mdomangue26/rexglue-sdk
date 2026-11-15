@@ -186,6 +186,9 @@ class REX_GPU_XENOS_API XenosGraphicsDriverBase : public IXenosGraphicsDriver,
   std::condition_variable frame_signal_;
   u64 swap_count_ = 0;
   u64 swap_seen_ = 0;
+  /** The latest guest vblank's due time and the vblank period. Protected by frame_mutex_. */
+  std::chrono::steady_clock::time_point vblank_time_{};
+  std::chrono::steady_clock::duration vblank_period_{};
 };
 
 }  // namespace rex::gpu

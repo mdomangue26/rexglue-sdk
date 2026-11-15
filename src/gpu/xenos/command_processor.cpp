@@ -980,6 +980,11 @@ bool CommandProcessor::ExecutePacketType3_WAIT_REG_MEM(memory::RingBuffer* reade
     ++attempts;
   };
   do {
+    u64 wake_epoch;
+    {
+      std::lock_guard<std::mutex> lock(wait_wake_mutex_);
+      wake_epoch = wait_wake_epoch_;
+    }
     u32 value = 0;
     if (is_memory) {
       value = LoadAcquire(physical_memory_, poll_reg_addr & ~static_cast<u32>(0x3));
@@ -1027,7 +1032,11 @@ bool CommandProcessor::ExecutePacketType3_WAIT_REG_MEM(memory::RingBuffer* reade
         if (!graphics_system_->IsVSyncEnabled()) {
           back_off();
         } else {
-          rex::platform::SleepFor(std::chrono::milliseconds(wait / 0x100));
+          // Sleep until the next poll, or until something that may have satisfied the wait
+          // happened (WakeWaits, for instance after a vblank).
+          std::unique_lock<std::mutex> lock(wait_wake_mutex_);
+          wait_wake_cv_.wait_for(lock, std::chrono::milliseconds(wait / 0x100),
+                                 [&] { return wait_wake_epoch_ != wake_epoch; });
         }
         rex::platform::SyncMemory();
         ReturnFromWait();
