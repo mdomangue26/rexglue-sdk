@@ -150,6 +150,12 @@ target_include_directories(
               $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>
 )
 target_compile_options(tlsf PRIVATE -w)
+if (WIN32)
+  # Clang in MSVC compatibility mode treats static_assert as a keyword in C, and tlsf's
+  # tlsf_static_assert pastes it with __LINE__, which then forms an invalid token. tlsf uses the
+  # name only for that, so make it a plain identifier.
+  target_compile_definitions(tlsf PRIVATE static_assert=tlsf_static_assert_line_)
+endif ()
 
 # xxHash - extremely fast non-cryptographic hash (git submodule)
 set(XXHASH_BUILD_XXHSUM OFF)
