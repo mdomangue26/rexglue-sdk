@@ -271,9 +271,12 @@ spv::Id SPIRVShaderTranslator::ProcessVectorALUOperation(const ParsedALUInstruct
                 spv::OpConvertFToS, type_int,
                 builder_->CreateTriBuiltinCall(
                     type_float, ext_inst_glsl_std_450_, GLSLstd450NClamp,
+                    // A plain add: a lone add has nothing to fuse, and the Apple Metal compiler
+                    // (through MoltenVK's optnone spvFAdd for NoContraction) can substitute the
+                    // rounded value for an unrelated register in skinning shaders.
                     builder_->CreateUnaryBuiltinCall(type_float, ext_inst_glsl_std_450_,
                                                      GLSLstd450Floor,
-                                                     builder_->CreateNoContractionBinOp(
+                                                     builder_->createBinOp(
                                                          spv::OpFAdd, type_float, maxa_operand_0_w,
                                                          builder_->makeFloatConstant(0.5f))),
                     builder_->makeFloatConstant(-256.0f), builder_->makeFloatConstant(255.0f))),
@@ -848,8 +851,11 @@ spv::Id SPIRVShaderTranslator::ProcessScalarALUOperation(const ParsedALUInstruct
           instr.scalar_opcode == xenos::ucode::AluScalarOpcode::kMaxAsf) {
         spv::Id maxa_address;
         if (instr.scalar_opcode == xenos::ucode::AluScalarOpcode::kMaxAs) {
-          maxa_address = builder_->CreateNoContractionBinOp(spv::OpFAdd, type_float, a,
-                                                            builder_->makeFloatConstant(0.5f));
+          // A plain add, as for maxa: NoContraction becomes an optnone spvFAdd in MoltenVK's
+          // MSL, which the Apple Metal compiler miscompiles here (skinned meshes come out as
+          // shards because a bone weight reads this rounded value instead).
+          maxa_address =
+              builder_->createBinOp(spv::OpFAdd, type_float, a, builder_->makeFloatConstant(0.5f));
         } else {
           maxa_address = a;
         }

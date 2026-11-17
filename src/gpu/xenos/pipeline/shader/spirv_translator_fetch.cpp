@@ -60,8 +60,9 @@ void SPIRVShaderTranslator::ProcessVertexFetchInstruction(
       spv::Id index =
           GetOperandComponents(LoadOperandStorage(instr.operands[0]), instr.operands[0], 0b0001);
       if (instr.attributes.is_index_rounded) {
-        index = builder_->CreateNoContractionBinOp(spv::OpFAdd, type_float, index,
-                                                   builder_->makeFloatConstant(0.5f));
+        // A plain add, like the address register rounding (see kMaxAs).
+        index = builder_->createBinOp(spv::OpFAdd, type_float, index,
+                                      builder_->makeFloatConstant(0.5f));
       }
       index =
           builder_->createUnaryOp(spv::OpConvertFToS, type_int,
