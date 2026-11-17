@@ -111,6 +111,19 @@ class REX_GPU_XENOS_API SharedMemory : public rex::NonCopyable, public IPhysical
    */
   void RangeWrittenByGPU(u32 start, u32 length);
 
+  /**
+   * Forgets the ranges used by the GPU commands recorded so far. Called when a host submission (a
+   * batch of commands that executes in order) begins.
+   */
+  void ResetSubmissionUsage() { submission_used_ranges_.clear(); }
+  /**
+   * Records that GPU commands of the current submission read or write a byte range. An upload of
+   * a range no command of the submission has used yet may be moved to the start of it.
+   */
+  void MarkRangeUsedInSubmission(u32 start, u32 length);
+  /** Returns whether a GPU command of the current submission reads or writes the byte range. */
+  bool IsRangeUsedInSubmission(u32 start, u32 length) const;
+
  protected:
   SharedMemory(IPhysicalMemory& memory, IPhysicalWriteWatch& watch);
   /** Implementations call it from their initialization. */
@@ -157,6 +170,8 @@ class REX_GPU_XENOS_API SharedMemory : public rex::NonCopyable, public IPhysical
   virtual bool UploadRanges(const std::vector<std::pair<u32, u32>>& upload_page_ranges) = 0;
 
  private:
+  /** Byte ranges [start, end) used by the commands of the current submission, see above. */
+  std::vector<std::pair<u32, u32>> submission_used_ranges_;
   IPhysicalMemory& physical_memory_;
   IPhysicalWriteWatch& write_watch_;
 

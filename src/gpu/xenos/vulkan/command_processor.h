@@ -146,6 +146,16 @@ class VulkanCommandProcessor : public CommandProcessor {
     REX_ASSERT(submission_open_);
     return deferred_command_buffer_;
   }
+  /**
+   * Commands that run at the start of the current submission, before the deferred command buffer.
+   * Holds shared memory uploads of ranges no command of the submission uses yet.
+   */
+  DeferredCommandBuffer& GetUploadPrefixCommandBuffer() { return upload_prefix_command_buffer_; }
+  /** Whether uploads may go to the upload prefix (tile based GPUs, where render pass breaks cost). */
+  bool IsUploadPrefixEnabled() const { return upload_prefix_enabled_; }
+  /** Notes that the upload prefix holds commands for the current submission. */
+  void MarkUploadPrefixUsed() { upload_prefix_used_ = true; }
+
 
   bool IsSubmissionOpen() const { return submission_open_; }
   u64 GetCurrentSubmission() const {
@@ -553,6 +563,9 @@ class VulkanCommandProcessor : public CommandProcessor {
   std::vector<CommandBuffer> command_buffers_writable_;
   std::deque<std::pair<u64, CommandBuffer>> command_buffers_submitted_;
   DeferredCommandBuffer deferred_command_buffer_;
+  DeferredCommandBuffer upload_prefix_command_buffer_;
+  bool upload_prefix_enabled_ = false;
+  bool upload_prefix_used_ = false;
 
   std::vector<VkSparseMemoryBind> sparse_memory_binds_;
   std::vector<SparseBufferBind> sparse_buffer_binds_;

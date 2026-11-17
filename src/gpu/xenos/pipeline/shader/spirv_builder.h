@@ -35,6 +35,14 @@ class SPIRVBuilder : public spv::Builder {
   spv::Id CreateQuadOp(spv::Op op_code, spv::Id type_id, spv::Id operand1, spv::Id operand2,
                        spv::Id operand3, spv::Id operand4);
 
+  /**
+   * Whether CreateNoContraction* decorate their results NoContraction (exact multiply and add
+   * rounding, no fused multiply add). MoltenVK turns every such operation into a call to an
+   * optnone helper function, which costs Apple GPUs most of their shading throughput, so the
+   * Metal path leaves the decoration out.
+   */
+  static void SetNoContractionEnabled(bool enabled) { no_contraction_enabled_ = enabled; }
+
   spv::Id CreateNoContractionUnaryOp(spv::Op op_code, spv::Id type_id, spv::Id operand);
   spv::Id CreateNoContractionBinOp(spv::Op op_code, spv::Id type_id, spv::Id operand1,
                                    spv::Id operand2);
@@ -45,6 +53,8 @@ class SPIRVBuilder : public spv::Builder {
                                spv::Id operand1, spv::Id operand2);
   spv::Id CreateTriBuiltinCall(spv::Id result_type, spv::Id builtins, int entry_point,
                                spv::Id operand1, spv::Id operand2, spv::Id operand3);
+
+  static inline bool no_contraction_enabled_ = true;
 
   /** Builds nested if-then-else control flow, extending SpvBuilder::If. */
   class IfBuilder : public rex::NonCopyable {

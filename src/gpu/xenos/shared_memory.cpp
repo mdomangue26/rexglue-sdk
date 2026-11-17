@@ -243,11 +243,43 @@ void SharedMemory::FireWatchesLocked(u32 page_first, u32 page_last, bool invalid
   }
 }
 
+void SharedMemory::MarkRangeUsedInSubmission(u32 start, u32 length) {
+  if (!length || start >= kBufferSize) {
+    return;
+  }
+  u32 end = start + std::min(length, kBufferSize - start);
+  // Draws request the same buffers over and over, so recent entries absorb most requests.
+  size_t recent = std::min<size_t>(submission_used_ranges_.size(), 16);
+  for (size_t i = submission_used_ranges_.size() - recent; i < submission_used_ranges_.size(); ++i) {
+    std::pair<u32, u32>& used = submission_used_ranges_[i];
+    if (start >= used.first && end <= used.second) {
+      return;
+    }
+    if (start <= used.second && end >= used.first) {
+      used.first = std::min(used.first, start);
+      used.second = std::max(used.second, end);
+      return;
+    }
+  }
+  submission_used_ranges_.emplace_back(start, end);
+}
+
+bool SharedMemory::IsRangeUsedInSubmission(u32 start, u32 length) const {
+  u32 end = start + length;
+  for (const std::pair<u32, u32>& used : submission_used_ranges_) {
+    if (start < used.second && end > used.first) {
+      return true;
+    }
+  }
+  return false;
+}
+
 void SharedMemory::RangeWrittenByGPU(u32 start, u32 length) {
   if (length == 0 || start >= kBufferSize) {
     return;
   }
   length = std::min(length, kBufferSize - start);
+  MarkRangeUsedInSubmission(start, length);
   u32 end = start + length - 1;
   u32 page_first = start >> page_size_log2_;
   u32 page_last = end >> page_size_log2_;
@@ -373,10 +405,17 @@ bool SharedMemory::RequestRanges(const std::pair<u32, u32>* ranges, size_t count
     }
   }
 
+  auto mark_used = [this, &merged_ranges]() {
+    for (const std::pair<u32, u32>& range : merged_ranges) {
+      MarkRangeUsedInSubmission(range.first, range.second);
+    }
+  };
+
   // Common case: all valid already, no need for the lock.
   if (std::ranges::all_of(merged_ranges, [this](const std::pair<u32, u32>& range) {
         return ArePagesValidUnlocked(range.first, range.second);
       })) {
+    mark_used();
     return true;
   }
 
@@ -447,10 +486,15 @@ bool SharedMemory::RequestRanges(const std::pair<u32, u32>* ranges, size_t count
                    static_cast<u32>(upload_ranges_.size()));
 
   if (upload_ranges_.empty()) {
+    mark_used();
     return true;
   }
 
-  return UploadRanges(upload_ranges_);
+  // Marked after the upload, which may go to the start of the submission only while no command of
+  // the submission uses the range yet.
+  bool uploaded = UploadRanges(upload_ranges_);
+  mark_used();
+  return uploaded;
 }
 
 // The draw path calls RequestRange for every vertex buffer and texture, and nearly always
@@ -492,6 +536,7 @@ bool SharedMemory::RequestRange(u32 start, u32 length) {
     return false;
   }
   if (ArePagesValidUnlocked(start, length)) {
+    MarkRangeUsedInSubmission(start, length);
     return true;
   }
   std::pair<u32, u32> range(start, length);

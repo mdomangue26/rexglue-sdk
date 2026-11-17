@@ -33,6 +33,7 @@
 #include <rex/math.h>
 #include "gpu/xenos/draw_state.h"
 #include "gpu/xenos/pipeline/shader/shader.h"
+#include "gpu/xenos/pipeline/shader/spirv_builder.h"
 #include "gpu/xenos/pipeline/shader/spirv_translator.h"
 #include <rex/title.h>
 #include <rex/xenos/register.h>
@@ -563,6 +564,7 @@ VulkanCommandProcessor::VulkanCommandProcessor(VulkanXenosGraphicsDriver* graphi
                                                IGuestInterrupts& interrupts)
     : CommandProcessor(graphics_system, info, memory, watch, interrupts),
       deferred_command_buffer_(*this),
+      upload_prefix_command_buffer_(*this, size_t{64} * 1024),
       transient_descriptor_allocator_uniform_buffer_(
           static_cast<const gpu::vulkan::VulkanProvider*>(graphics_system->GetProvider())
               ->GetVulkanDevice(),
@@ -577,6 +579,8 @@ VulkanCommandProcessor::VulkanCommandProcessor(VulkanXenosGraphicsDriver* graphi
           kDescriptorPoolSizeTextures, static_cast<u32>(rex::CountOf(kDescriptorPoolSizeTextures)),
           kLinkedTypeDescriptorPoolSetCount) {
   driver_readback_memexport_ = &GetVulkanSettings().readback_memexport;
+  upload_prefix_enabled_ = GetVulkanSettings().upload_prefix.Get();
+  SPIRVBuilder::SetNoContractionEnabled(GetVulkanSettings().precise_shader_math.Get());
 }
 
 VulkanCommandProcessor::~VulkanCommandProcessor() = default;
@@ -4834,6 +4838,11 @@ bool VulkanCommandProcessor::BeginSubmission(bool is_guest_command) {
 
     // The deferred command buffer submits to the real one at the end, after async pipelines finish.
     deferred_command_buffer_.Reset();
+    upload_prefix_command_buffer_.Reset();
+    upload_prefix_used_ = false;
+    if (shared_memory_) {
+      shared_memory_->ResetSubmissionUsage();
+    }
 
     dynamic_viewport_update_needed_ = true;
     dynamic_scissor_update_needed_ = true;
@@ -5068,6 +5077,24 @@ bool VulkanCommandProcessor::EndSubmission(bool is_swap) {
     command_buffer_begin_info.pInheritanceInfo = nullptr;
     if (dfn.vkBeginCommandBuffer(command_buffer.buffer, &command_buffer_begin_info) != VK_SUCCESS) {
       REXGPU_FAIL(false, "Failed to begin a Vulkan command buffer");
+    }
+    if (upload_prefix_used_) {
+      // Uploads of ranges this submission had not used yet: after everything earlier on the queue
+      // (which may still read or write those ranges), and before all of this submission.
+      VkMemoryBarrier upload_prefix_barrier;
+      upload_prefix_barrier.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER;
+      upload_prefix_barrier.pNext = nullptr;
+      upload_prefix_barrier.srcAccessMask = VK_ACCESS_MEMORY_WRITE_BIT;
+      upload_prefix_barrier.dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+      dfn.vkCmdPipelineBarrier(command_buffer.buffer, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
+                               VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 1, &upload_prefix_barrier, 0,
+                               nullptr, 0, nullptr);
+      upload_prefix_command_buffer_.Execute(command_buffer.buffer);
+      upload_prefix_barrier.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+      upload_prefix_barrier.dstAccessMask = VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT;
+      dfn.vkCmdPipelineBarrier(command_buffer.buffer, VK_PIPELINE_STAGE_TRANSFER_BIT,
+                               VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, 1, &upload_prefix_barrier, 0,
+                               nullptr, 0, nullptr);
     }
     deferred_command_buffer_.Execute(command_buffer.buffer);
     if (dfn.vkEndCommandBuffer(command_buffer.buffer) != VK_SUCCESS) {

@@ -65,6 +65,13 @@ class VulkanSettings : public SettingOwner {
               "Require fillModeNonSolid support, disable to allow the fallback to solid fill for "
               "line and point polygon modes",
               kStartupOnly);
+  REX_SETTING(bool, upload_prefix, REX_PLATFORM_MAC,
+              "Move uploads of guest memory that the frame has not used yet to the start of the "
+              "submission, so they do not split render passes (large win on tile based GPUs)");
+  REX_SETTING(bool, precise_shader_math, !REX_PLATFORM_MAC,
+              "Keep guest shader multiplies and adds unfused (NoContraction). MoltenVK makes each "
+              "a function call, which costs Apple GPUs most of their shading speed",
+              kRestart);
   REX_SETTING(bool, log_debug_messages, true, "Log Vulkan debug messages");
   REX_SETTING(bool, render_pass_clear, true, "Clear render pass during presentation");
   REX_SETTING(bool, allow_present_mode_immediate, true, "Allow immediate present mode (no vsync)");

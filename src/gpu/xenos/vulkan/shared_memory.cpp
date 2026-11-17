@@ -210,6 +210,7 @@ void VulkanSharedMemory::Use(Usage usage, std::pair<u32, u32> written_range) {
         VK_QUEUE_FAMILY_IGNORED, VK_QUEUE_FAMILY_IGNORED, false);
   }
   last_written_range_ = written_range;
+  MarkRangeUsedInSubmission(written_range.first, written_range.second);
 }
 
 bool VulkanSharedMemory::AllocateSparseHostGPUMemoryRange(u32 offset_allocations,
@@ -257,13 +258,27 @@ bool VulkanSharedMemory::UploadRanges(const std::vector<std::pair<u32, u32>>& up
     return true;
   }
   // The ranges are sorted, so front and back bound the barrier.
-  Use(Usage::kTransferDestination,
-      std::make_pair(upload_page_ranges.front().first << GetPageSizeLog2(),
-                     (upload_page_ranges.back().first + upload_page_ranges.back().second -
-                      upload_page_ranges.front().first)
-                         << GetPageSizeLog2()));
-  command_processor_.SubmitBarriers(true);
-  DeferredCommandBuffer& command_buffer = command_processor_.GetDeferredCommandBuffer();
+  const std::pair<u32, u32> upload_bounds(
+      upload_page_ranges.front().first << GetPageSizeLog2(),
+      (upload_page_ranges.back().first + upload_page_ranges.back().second -
+       upload_page_ranges.front().first)
+          << GetPageSizeLog2());
+  // When no command of this submission has used the range yet, the copy goes to the start of the
+  // submission instead of here. An upload here ends the render pass, and on tile based GPUs (Apple)
+  // every render pass break writes the render targets out and reads them back. Data the game
+  // writes each frame caused most of the render pass breaks (211 of 252 per frame in The Bigs 2).
+  const bool to_prefix = command_processor_.IsUploadPrefixEnabled() &&
+                         !IsRangeUsedInSubmission(upload_bounds.first, upload_bounds.second);
+  if (!to_prefix) {
+    Use(Usage::kTransferDestination, upload_bounds);
+    command_processor_.SubmitBarriers(true);
+  }
+  DeferredCommandBuffer& command_buffer = to_prefix
+                                              ? command_processor_.GetUploadPrefixCommandBuffer()
+                                              : command_processor_.GetDeferredCommandBuffer();
+  if (to_prefix) {
+    command_processor_.MarkUploadPrefixUsed();
+  }
   u64 submission_current = command_processor_.GetCurrentSubmission();
   bool successful = true;
   upload_regions_.clear();
