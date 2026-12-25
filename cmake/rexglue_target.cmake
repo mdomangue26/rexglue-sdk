@@ -83,10 +83,12 @@ endfunction ()
 # object files of that model put each COMDAT function in its own .ltext.* section, and GNU ld keeps
 # each one as an output section. Past 65,280 sections GNU ld cannot write the dynamic symbol table
 # of a binary that exports symbols, and lld can, so the binaries link with lld (see
-# rexglue_link_flags).
+# rexglue_link_flags). Not on PS5: the title's linker script has no place for .ltext and .lrodata,
+# which then land in the data segment, where no code can run. A title is well under 2 GB.
 function (rexglue_uses_large_code_model out_var)
   if (UNIX
       AND NOT APPLE
+      AND NOT PS5
       AND CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64|AMD64"
   )
     set(${out_var}

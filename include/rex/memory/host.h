@@ -44,7 +44,7 @@ struct HostStats {
  * Allocates host memory under the tag of the calling thread. Works before main and after Shutdown.
  *
  * @param size The size in bytes, 0 returns a unique block.
- * @param align The alignment in bytes, a power of 2, 0 for the default alignment of 16.
+ * @param align The alignment in bytes, a power of 2, 0 for the default alignment (16, 32 on PS5).
  * @return The block, or null when the system is out of memory or the alignment is not valid.
  */
 REX_API void* HostAlloc(size_t size, size_t align = 0) noexcept;

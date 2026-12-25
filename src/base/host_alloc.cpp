@@ -38,6 +38,11 @@ constexpr bool kChecks = true;
 #endif
 
 constexpr size_t kHeaderSize = 16;
+// What the compiler assumes of a plain operator new: 16 on the desktop, 32 on PS5, where it emits
+// 32 byte aligned AVX stores into new objects.
+constexpr size_t kMinAlign = __STDCPP_DEFAULT_NEW_ALIGNMENT__ > kHeaderSize
+                                 ? __STDCPP_DEFAULT_NEW_ALIGNMENT__
+                                 : kHeaderSize;
 constexpr size_t kTagCount = kMaxTags;
 constexpr u32 kLiveMagic = 0xA110C8ED;
 constexpr u32 kFreedMagic = 0xDEADF00D;
@@ -264,7 +269,7 @@ void* AllocBlock(size_t size, size_t align, detail::AllocType type) noexcept {
   if (align != 0 && !std::has_single_bit(align)) {
     return nullptr;
   }
-  const size_t effective = align > kHeaderSize ? align : kHeaderSize;
+  const size_t effective = align > kMinAlign ? align : kMinAlign;
   if (size > kSizeMask || size > SIZE_MAX - effective - kHeaderSize) {
     return nullptr;
   }
