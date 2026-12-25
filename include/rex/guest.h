@@ -36,7 +36,8 @@ class IPhysicalWriteListener {
    * Called once per watched range that overlaps a write, on the writing thread under the write
    * watch lock. The watch fires once.
    *
-   * @param range The written range, in whole pages.
+   * @param range The written range, in whole 4 KB guest pages. The watch ends for all of the host
+   *     pages it touches, which may be larger.
    * @param exact True when only this exact range is unwatched.
    * @return The largest range around it that needs no watch, or {0, 0xFFFFFFFF} for none.
    */

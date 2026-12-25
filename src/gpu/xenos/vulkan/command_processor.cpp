@@ -5140,6 +5140,9 @@ bool VulkanCommandProcessor::EndSubmission(bool is_swap) {
   }
 
   if (is_closing_frame) {
+    if (shared_memory_) {
+      shared_memory_->RewatchSuspendedPages();
+    }
     if (GetXenosSettings().clear_memory_page_state.Get() && shared_memory_) {
       shared_memory_->SetSystemPageFlagsValidWithGPUDataWritten();
     }

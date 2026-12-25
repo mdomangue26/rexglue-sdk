@@ -14,6 +14,7 @@
 #include <functional>
 #include <utility>
 
+#include <rex/memory.h>
 #include <rex/assert.h>
 #include <rex/platform/perf.h>
 #include "gpu/xenos/pipeline/shader/shader.h"
@@ -1009,6 +1010,10 @@ PhysicalRange PrimitiveProcessor::OnPhysicalWrite(PhysicalRange range, bool exac
   }
   length = std::min(length, SharedMemory::kBufferSize - physical_address_start);
   u32 physical_address_end = physical_address_start + length;
+  // The host pages of the range lose their watch as a whole.
+  const u32 host_page_size = static_cast<u32>(rex::memory::GetPageSize());
+  physical_address_start &= ~(host_page_size - 1);
+  physical_address_end = rex::RoundUpPow2(physical_address_end, host_page_size);
   if (!exact_range) {
     // Invalidate whole buckets for access callbacks, which cuts access violation handling.
     physical_address_start &= ~(kCacheBucketSizeBytes - 1);

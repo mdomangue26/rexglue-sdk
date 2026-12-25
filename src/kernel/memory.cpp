@@ -2293,12 +2293,18 @@ bool PhysicalHeap::TriggerCallbacksLocked(u32 virtual_address, u32 length, bool 
                            GetHostAddressOffset()) +
                    physical_address_offset - physical_address_start,
                heap_size_ - (physical_address_start - physical_address_offset));
+  // The listeners get the written guest pages: a larger host page may also hold data that the write
+  // did not touch.
+  const u32 written_first = heap_relative_address & ~u32(0xFFF);
+  const u32 written_end = std::min(rex::RoundUpPow2(heap_relative_address + length, u32(0x1000)),
+                                   heap_size_);
   u32 unwatch_first = 0;
   u32 unwatch_last = UINT32_MAX;
   for (const auto& invalidation_callback : memory_->physical_memory_invalidation_callbacks_) {
     std::pair<u32, u32> callback_unwatch_range =
-        invalidation_callback->first(invalidation_callback->second, physical_address_start,
-                                     physical_length, unwatch_exact_range);
+        invalidation_callback->first(invalidation_callback->second,
+                                     written_first + physical_address_offset,
+                                     written_end - written_first, unwatch_exact_range);
     if (!unwatch_exact_range) {
       unwatch_first = std::max(unwatch_first, callback_unwatch_range.first);
       unwatch_last =

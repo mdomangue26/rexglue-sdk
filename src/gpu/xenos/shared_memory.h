@@ -11,6 +11,7 @@
 
 #pragma once
 
+#include <atomic>
 #include <cstdint>
 #include <memory>
 #include <mutex>
@@ -28,7 +29,9 @@ namespace rex::gpu {
 
 /**
  * Manages memory for unconverted textures, resolve targets, vertex and index buffers that shaders
- * access by guest physical address, tracked per system page.
+ * access by guest physical address, tracked per 4 KB guest page. Where the host protects larger
+ * pages (16 KB), a CPU write also stops the watch of its neighbors in the host page: GPU written
+ * neighbors stay valid and are compared with their memory instead (see SuspendPage).
  */
 class REX_GPU_XENOS_API SharedMemory : public rex::NonCopyable, public IPhysicalWriteListener {
  public:
@@ -40,6 +43,11 @@ class REX_GPU_XENOS_API SharedMemory : public rex::NonCopyable, public IPhysical
   virtual void ClearCache();
   void SetSystemPageFlagsValidWithGPUDataWritten();
   void InvalidateAllPages();
+  /**
+   * Watches the GPU written pages again that lost their watch to a CPU write elsewhere in their
+   * host page, and invalidates those the CPU changed meanwhile. Called at the end of each frame.
+   */
+  void RewatchSuspendedPages();
 
   using GlobalWatchCallback = void (*)(void* context, u32 address_first, u32 address_last,
                                        bool invalidated_by_gpu);
@@ -130,7 +138,11 @@ class REX_GPU_XENOS_API SharedMemory : public rex::NonCopyable, public IPhysical
   bool IsRangeValid(const ScopeGuard& lock, u32 start, u32 length) const;
 
  protected:
-  SharedMemory(IPhysicalMemory& memory, IPhysicalWriteWatch& watch);
+  /**
+   * @param host_page_size_log2 Log2 of the granularity of the write watch, 0 for the host's page
+   *     size.
+   */
+  SharedMemory(IPhysicalMemory& memory, IPhysicalWriteWatch& watch, u32 host_page_size_log2 = 0);
   /** Implementations call it from their initialization. */
   void InitializeCommon();
   void InitializeSparseHostGPUMemory(u32 granularity_log2);
@@ -178,8 +190,24 @@ class REX_GPU_XENOS_API SharedMemory : public rex::NonCopyable, public IPhysical
   IPhysicalMemory& physical_memory_;
   IPhysicalWriteWatch& write_watch_;
 
-  /** Log2 of the system page size, the invalidation granularity. */
-  u32 page_size_log2_;
+  /** Log2 of the size of the tracked pages, the invalidation granularity. */
+  static constexpr u32 page_size_log2_ = 12;
+  /** Log2 of the size of the pages the host can watch, at least page_size_log2_. */
+  u32 host_page_size_log2_;
+
+  /** The hash of a page's guest memory. */
+  u64 HashPage(u32 page) const;
+  /** Clears the valid bits of the pages and fires their watches. Needs the lock. */
+  void InvalidatePagesLocked(u32 page_first, u32 page_last);
+  /**
+   * Keeps a GPU written page valid though the CPU may now write to it unnoticed, and remembers its
+   * guest memory to find such writes later. Runs in the write fault handler, so it does not
+   * allocate. Needs the lock.
+   */
+  void SuspendPage(u32 page);
+  /** Invalidates the suspended pages of the range that the CPU changed. */
+  void CheckSuspendedPages(u32 page_first, u32 page_last);
+  void ClearSuspendedPages();
 
   bool AllocateHostGPUMemory(u32 start, u32 length);
 
@@ -210,6 +238,17 @@ class REX_GPU_XENOS_API SharedMemory : public rex::NonCopyable, public IPhysical
   std::vector<u64> system_page_flags_valid_;
   std::vector<u64> system_page_flags_valid_and_gpu_written_;
   u32 num_system_page_flags_ = 0;
+
+  /** GPU written pages without a write watch. Empty when the host watches single pages. */
+  std::vector<u64> suspended_pages_;
+  /** Suspended pages whose host page was written again since the last RewatchSuspendedPages. */
+  std::vector<u64> suspended_pages_written_again_;
+  /** The hash of each suspended page's guest memory when it was suspended. */
+  std::vector<u64> suspended_page_hashes_;
+  /** Changed under the lock, read without it to skip the checks when nothing is suspended. */
+  std::atomic<u32> suspended_page_count_{0};
+  /** Blocks of suspended pages, used by RewatchSuspendedPages only. */
+  std::vector<std::pair<u32, u64>> rewatched_pages_;
 
   struct GlobalWatch {
     GlobalWatchCallback callback;

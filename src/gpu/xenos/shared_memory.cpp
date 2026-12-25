@@ -11,23 +11,31 @@
 
 #include <algorithm>
 #include <atomic>
+#include <bit>
 #include <cstring>
 #include <memory>
 #include <utility>
+
+#include <xxhash.h>
 
 #include <rex/assert.h>
 #include <rex/bit.h>
 #include <rex/platform/perf.h>
 #include <rex/logging/log_category.h>
 #include "gpu/xenos/shared_memory.h"
+#include "gpu/xenos/physical_memory.h"
 #include <rex/math.h>
 #include <rex/memory.h>
 
 namespace rex::gpu {
 
-SharedMemory::SharedMemory(IPhysicalMemory& memory, IPhysicalWriteWatch& watch)
+SharedMemory::SharedMemory(IPhysicalMemory& memory, IPhysicalWriteWatch& watch,
+                           u32 host_page_size_log2)
     : physical_memory_(memory), write_watch_(watch) {
-  page_size_log2_ = rex::log2_ceil(static_cast<u32>(rex::memory::GetPageSize()));
+  if (!host_page_size_log2) {
+    host_page_size_log2 = rex::log2_ceil(static_cast<u32>(rex::memory::GetPageSize()));
+  }
+  host_page_size_log2_ = std::max(host_page_size_log2, page_size_log2_);
 }
 
 SharedMemory::~SharedMemory() {
@@ -38,6 +46,11 @@ void SharedMemory::InitializeCommon() {
   num_system_page_flags_ = ((kBufferSize >> page_size_log2_) + 63) / 64;
   system_page_flags_valid_.assign(num_system_page_flags_, 0);
   system_page_flags_valid_and_gpu_written_.assign(num_system_page_flags_, 0);
+  if (host_page_size_log2_ > page_size_log2_) {
+    suspended_pages_.assign(num_system_page_flags_, 0);
+    suspended_pages_written_again_.assign(num_system_page_flags_, 0);
+    suspended_page_hashes_.assign(static_cast<size_t>(num_system_page_flags_) * 64, 0);
+  }
 
   write_listener_ = write_watch_.AddWriteListener(*this);
   write_listener_registered_ = true;
@@ -84,6 +97,7 @@ void SharedMemory::ShutdownCommon() {
   system_page_flags_valid_.shrink_to_fit();
   system_page_flags_valid_and_gpu_written_.clear();
   system_page_flags_valid_and_gpu_written_.shrink_to_fit();
+  ClearSuspendedPages();
   num_system_page_flags_ = 0;
 }
 
@@ -93,6 +107,7 @@ void SharedMemory::InvalidateAllPages() {
   std::fill(system_page_flags_valid_.begin(), system_page_flags_valid_.end(), static_cast<u64>(0));
   std::fill(system_page_flags_valid_and_gpu_written_.begin(),
             system_page_flags_valid_and_gpu_written_.end(), static_cast<u64>(0));
+  ClearSuspendedPages();
 }
 
 void SharedMemory::SetSystemPageFlagsValidWithGPUDataWritten() {
@@ -313,10 +328,19 @@ void SharedMemory::MarkRangeValid(u32 start, u32 length, bool written_by_gpu) {
       system_page_flags_valid_[i] |= valid_bits;
       u64& gpu_written = system_page_flags_valid_and_gpu_written_[i];
       gpu_written = written_by_gpu ? (gpu_written | valid_bits) : (gpu_written & ~valid_bits);
+      if (!suspended_pages_.empty() && (suspended_pages_[i] & valid_bits)) {
+        suspended_page_count_.fetch_sub(
+            static_cast<u32>(std::popcount(suspended_pages_[i] & valid_bits)),
+            std::memory_order_release);
+        suspended_pages_[i] &= ~valid_bits;
+      }
     }
   }
 
   if (write_listener_registered_) {
+    const u32 host_page_mask = (u32(1) << (host_page_size_log2_ - page_size_log2_)) - 1;
+    valid_page_first &= ~host_page_mask;
+    valid_page_last |= host_page_mask;
     write_watch_.WatchPhysicalWrites({valid_page_first << page_size_log2_,
                                       (valid_page_last - valid_page_first + 1) << page_size_log2_});
   }
@@ -401,6 +425,13 @@ bool SharedMemory::RequestRanges(const std::pair<u32, u32>* ranges, size_t count
 
 bool SharedMemory::UploadMergedRanges(const std::pair<u32, u32>* merged, size_t merged_count,
                                       [[maybe_unused]] size_t request_count) {
+  if (suspended_page_count_.load(std::memory_order_acquire)) {
+    for (size_t i = 0; i < merged_count; ++i) {
+      CheckSuspendedPages(merged[i].first >> page_size_log2_,
+                          (merged[i].first + merged[i].second - 1) >> page_size_log2_);
+    }
+  }
+
   // Common case: all valid already, no need for the lock.
   if (std::all_of(merged, merged + merged_count, [this](const std::pair<u32, u32>& range) {
         return ArePagesValidUnlocked(range.first, range.second);
@@ -535,25 +566,58 @@ PhysicalRange SharedMemory::OnPhysicalWrite(PhysicalRange range, bool exact_rang
   length = std::min(length, kBufferSize - physical_address_start);
   u32 physical_address_last = physical_address_start + (length - 1);
 
-  u32 page_first = physical_address_start >> page_size_log2_;
-  u32 page_last = physical_address_last >> page_size_log2_;
-  u32 block_first = page_first >> 6;
-  u32 block_last = page_last >> 6;
+  const u32 written_first = physical_address_start >> page_size_log2_;
+  const u32 written_last = physical_address_last >> page_size_log2_;
+  // The host pages of the range lose their watch as a whole.
+  const u32 host_page_mask = (u32(1) << (host_page_size_log2_ - page_size_log2_)) - 1;
+  const u32 host_first = written_first & ~host_page_mask;
+  const u32 host_last = written_last | host_page_mask;
 
+  u32 page_first = host_first;
+  u32 page_last = host_last;
   if (!exact_range) {
     if (page_first & 63) {
-      u64 gpu_written_start = system_page_flags_valid_and_gpu_written_[block_first];
+      u64 gpu_written_start = system_page_flags_valid_and_gpu_written_[page_first >> 6];
       gpu_written_start &= (static_cast<u64>(1) << (page_first & 63)) - 1;
       page_first = (page_first & ~static_cast<u32>(63)) + (64 - rex::lzcnt(gpu_written_start));
+      page_first = (page_first + host_page_mask) & ~host_page_mask;
     }
     if ((page_last & 63) != 63) {
-      u64 gpu_written_end = system_page_flags_valid_and_gpu_written_[block_last];
+      u64 gpu_written_end = system_page_flags_valid_and_gpu_written_[page_last >> 6];
       gpu_written_end &= ~((static_cast<u64>(1) << ((page_last & 63) + 1)) - 1);
       page_last = (page_last & ~static_cast<u32>(63)) +
                   (std::max(rex::tzcnt(gpu_written_end), static_cast<u8>(1)) - 1);
+      page_last = ((page_last + 1) & ~host_page_mask) - 1;
     }
   }
 
+  // Invalidate everything but the GPU written pages next to the write in its host pages.
+  u32 invalidate_first = page_first;
+  auto keep_gpu_written = [&](u32 first, u32 last) {
+    for (u32 page = first; page < last; ++page) {
+      if (system_page_flags_valid_and_gpu_written_[page >> 6] &
+          (static_cast<u64>(1) << (page & 63))) {
+        SuspendPage(page);
+        if (page > invalidate_first) {
+          InvalidatePagesLocked(invalidate_first, page - 1);
+        }
+        invalidate_first = page + 1;
+      }
+    }
+  };
+  keep_gpu_written(host_first, written_first);
+  keep_gpu_written(written_last + 1, host_last + 1);
+  if (invalidate_first <= page_last) {
+    InvalidatePagesLocked(invalidate_first, page_last);
+  }
+
+  return PhysicalRange{page_first << page_size_log2_, (page_last - page_first + 1)
+                                                          << page_size_log2_};
+}
+
+void SharedMemory::InvalidatePagesLocked(u32 page_first, u32 page_last) {
+  const u32 block_first = page_first >> 6;
+  const u32 block_last = page_last >> 6;
   for (u32 i = block_first; i <= block_last; ++i) {
     u64 invalidate_bits = UINT64_MAX;
     if (i == block_first) {
@@ -564,12 +628,107 @@ PhysicalRange SharedMemory::OnPhysicalWrite(PhysicalRange range, bool exact_rang
     }
     system_page_flags_valid_[i] &= ~invalidate_bits;
     system_page_flags_valid_and_gpu_written_[i] &= ~invalidate_bits;
+    if (!suspended_pages_.empty()) {
+      const u64 resumed = suspended_pages_[i] & invalidate_bits;
+      if (resumed) {
+        suspended_pages_[i] &= ~resumed;
+        suspended_page_count_.fetch_sub(static_cast<u32>(std::popcount(resumed)),
+                                        std::memory_order_release);
+      }
+    }
   }
 
   FireWatchesLocked(page_first, page_last, false);
+}
 
-  return PhysicalRange{page_first << page_size_log2_, (page_last - page_first + 1)
-                                                          << page_size_log2_};
+u64 SharedMemory::HashPage(u32 page) const {
+  const u8* memory =
+      GetPhysicalForRead(physical_memory_, page << page_size_log2_, u32(1) << page_size_log2_);
+  return memory ? XXH3_64bits(memory, size_t(1) << page_size_log2_) : 0;
+}
+
+void SharedMemory::SuspendPage(u32 page) {
+  const u64 bit = static_cast<u64>(1) << (page & 63);
+  suspended_pages_written_again_[page >> 6] |= bit;
+  if (suspended_pages_[page >> 6] & bit) {
+    // Keep the first hash: the CPU may have changed the page since.
+    return;
+  }
+  suspended_page_hashes_[page] = HashPage(page);
+  suspended_pages_[page >> 6] |= bit;
+  suspended_page_count_.fetch_add(1, std::memory_order_release);
+}
+
+void SharedMemory::CheckSuspendedPages(u32 page_first, u32 page_last) {
+  // Most ranges have no suspended page, which needs no lock to see.
+  bool any = false;
+  for (u32 i = page_first >> 6; i <= page_last >> 6 && !any; ++i) {
+    any = std::atomic_ref<u64>(suspended_pages_[i]).load(std::memory_order_acquire) != 0;
+  }
+  if (!any) {
+    return;
+  }
+  auto lock = AcquireLock();
+  for (u32 i = page_first >> 6; i <= page_last >> 6; ++i) {
+    u64 pages = suspended_pages_[i];
+    u32 bit;
+    while (rex::bit_scan_forward(pages, &bit)) {
+      pages &= pages - 1;
+      const u32 page = (i << 6) + bit;
+      if (page >= page_first && page <= page_last &&
+          HashPage(page) != suspended_page_hashes_[page]) {
+        InvalidatePagesLocked(page, page);
+      }
+    }
+  }
+}
+
+void SharedMemory::RewatchSuspendedPages() {
+  if (!suspended_page_count_.load(std::memory_order_acquire)) {
+    return;
+  }
+  // Watch first and compare after, so no write falls between the two.
+  rewatched_pages_.clear();
+  {
+    auto lock = AcquireLock();
+    for (u32 i = 0; i < num_system_page_flags_; ++i) {
+      suspended_pages_written_again_[i] = 0;
+      if (suspended_pages_[i]) {
+        rewatched_pages_.emplace_back(i, suspended_pages_[i]);
+      }
+    }
+  }
+  const u32 pages_per_host_page = u32(1) << (host_page_size_log2_ - page_size_log2_);
+  const u64 host_page_bits = (static_cast<u64>(1) << pages_per_host_page) - 1;
+  for (const auto& [block, pages] : rewatched_pages_) {
+    for (u32 bit = 0; bit < 64; bit += pages_per_host_page) {
+      if (pages & (host_page_bits << bit)) {
+        write_watch_.WatchPhysicalWrites(
+            {((block << 6) + bit) << page_size_log2_, u32(1) << host_page_size_log2_});
+      }
+    }
+  }
+  auto lock = AcquireLock();
+  for (const auto& [block, watched_pages] : rewatched_pages_) {
+    u64 pages = watched_pages & suspended_pages_[block];
+    u32 bit;
+    while (rex::bit_scan_forward(pages, &bit)) {
+      pages &= pages - 1;
+      const u32 page = (block << 6) + bit;
+      const u64 page_bit = static_cast<u64>(1) << bit;
+      if (HashPage(page) != suspended_page_hashes_[page]) {
+        InvalidatePagesLocked(page, page);
+      } else if (!(suspended_pages_written_again_[block] & page_bit)) {
+        suspended_pages_[block] &= ~page_bit;
+        suspended_page_count_.fetch_sub(1, std::memory_order_release);
+      }
+    }
+  }
+}
+
+void SharedMemory::ClearSuspendedPages() {
+  std::fill(suspended_pages_.begin(), suspended_pages_.end(), static_cast<u64>(0));
+  suspended_page_count_.store(0, std::memory_order_release);
 }
 
 bool SharedMemory::AllocateHostGPUMemory(u32 start, u32 length) {
