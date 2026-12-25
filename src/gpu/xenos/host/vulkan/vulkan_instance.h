@@ -92,6 +92,9 @@ class VulkanInstance : public rex::NonCopyable {
 #ifdef VK_USE_PLATFORM_METAL_EXT
 #include "gpu/xenos/host/vulkan/functions/instance_ext_metal_surface.inc"
 #endif
+#if REX_PLATFORM_PS5
+#include "gpu/xenos/host/vulkan/functions/instance_khr_display.inc"
+#endif
 #include "gpu/xenos/host/vulkan/functions/instance_1_1_khr_get_physical_device_properties2.inc"
 #include "gpu/xenos/host/vulkan/functions/instance_ext_debug_utils.inc"
 #undef REX_VK_FUNCTION_PROMOTED
@@ -124,6 +127,9 @@ class VulkanInstance : public rex::NonCopyable {
 #endif
 #ifdef VK_USE_PLATFORM_METAL_EXT
     bool ext_EXT_metal_surface = false;
+#endif
+#if REX_PLATFORM_PS5
+    bool ext_KHR_display = false;
 #endif
     bool ext_1_1_KHR_get_physical_device_properties2 = false;
     bool ext_EXT_debug_utils = false;

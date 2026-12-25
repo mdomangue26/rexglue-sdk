@@ -46,6 +46,86 @@ namespace shaders {
 #include "../shaders/vulkan_spirv/guest_output_triangle_strip_rect_vs.h"
 }  // namespace shaders
 
+#if REX_PLATFORM_PS5
+namespace {
+
+/**
+ * Creates a surface for the whole screen: the first display, its largest mode (the refresh rate
+ * closest to 60 Hz among those, as titles run at 30 or 60) and the first plane that can show it.
+ */
+VkResult CreateDisplaySurface(const VulkanInstance::Functions& ifn, VkInstance instance,
+                              VkPhysicalDevice physical_device, VkSurfaceKHR* surface) {
+  u32 count = 1;
+  VkDisplayPropertiesKHR display{};
+  VkResult result = ifn.vkGetPhysicalDeviceDisplayPropertiesKHR(physical_device, &count, &display);
+  if (result < 0 || !count) {
+    REXUI_ERROR("VulkanPresenter: No display ({})", static_cast<int>(result));
+    return result < 0 ? result : VK_ERROR_INITIALIZATION_FAILED;
+  }
+
+  result = ifn.vkGetDisplayModePropertiesKHR(physical_device, display.display, &count, nullptr);
+  if (result < 0) {
+    return result;
+  }
+  std::vector<VkDisplayModePropertiesKHR> modes(count);
+  result = ifn.vkGetDisplayModePropertiesKHR(physical_device, display.display, &count, modes.data());
+  if (result < 0 || !count) {
+    return result < 0 ? result : VK_ERROR_INITIALIZATION_FAILED;
+  }
+  modes.resize(count);
+  const auto best_mode = std::ranges::max_element(modes, {}, [](const auto& mode) {
+    const VkDisplayModeParametersKHR& p = mode.parameters;
+    return std::pair(static_cast<u64>(p.visibleRegion.width) * p.visibleRegion.height,
+                     -std::abs(static_cast<i64>(p.refreshRate) - 60000));
+  });
+  const VkExtent2D extent = best_mode->parameters.visibleRegion;
+
+  result = ifn.vkGetPhysicalDeviceDisplayPlanePropertiesKHR(physical_device, &count, nullptr);
+  if (result < 0) {
+    return result;
+  }
+  std::vector<VkDisplayPlanePropertiesKHR> planes(count);
+  result = ifn.vkGetPhysicalDeviceDisplayPlanePropertiesKHR(physical_device, &count, planes.data());
+  if (result < 0) {
+    return result;
+  }
+  planes.resize(count);
+  for (u32 plane = 0; plane < planes.size(); ++plane) {
+    if (planes[plane].currentDisplay != VK_NULL_HANDLE &&
+        planes[plane].currentDisplay != display.display) {
+      continue;
+    }
+    u32 supported_count = 0;
+    if (ifn.vkGetDisplayPlaneSupportedDisplaysKHR(physical_device, plane, &supported_count,
+                                                  nullptr) < 0) {
+      continue;
+    }
+    std::vector<VkDisplayKHR> supported(supported_count);
+    if (ifn.vkGetDisplayPlaneSupportedDisplaysKHR(physical_device, plane, &supported_count,
+                                                  supported.data()) < 0 ||
+        std::ranges::find(supported, display.display) == supported.end()) {
+      continue;
+    }
+    VkDisplaySurfaceCreateInfoKHR create_info{};
+    create_info.sType = VK_STRUCTURE_TYPE_DISPLAY_SURFACE_CREATE_INFO_KHR;
+    create_info.displayMode = best_mode->displayMode;
+    create_info.planeIndex = plane;
+    create_info.planeStackIndex = planes[plane].currentStackIndex;
+    create_info.transform = VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR;
+    create_info.globalAlpha = 1.0f;
+    create_info.alphaMode = VK_DISPLAY_PLANE_ALPHA_OPAQUE_BIT_KHR;
+    create_info.imageExtent = extent;
+    REXUI_INFO("VulkanPresenter: Screen {}x{} at {:.2f} Hz", extent.width, extent.height,
+               static_cast<f64>(best_mode->parameters.refreshRate) / 1000.0);
+    return ifn.vkCreateDisplayPlaneSurfaceKHR(instance, &create_info, nullptr, surface);
+  }
+  REXUI_ERROR("VulkanPresenter: No plane can show the display");
+  return VK_ERROR_INITIALIZATION_FAILED;
+}
+
+}  // namespace
+#endif
+
 VulkanPresenter::PaintContext::Submission::~Submission() {
   const VulkanDevice::Functions& dfn = vulkan_device_->GetFunctions();
   const VkDevice device = vulkan_device_->GetDevice();
@@ -160,6 +240,11 @@ gpu::Surface::TypeFlags VulkanPresenter::GetSurfaceTypesSupportedByInstance(
 #if REX_PLATFORM_MAC
   if (instance_extensions.ext_EXT_metal_surface) {
     type_flags |= gpu::Surface::kTypeFlagCAMetalLayer;
+  }
+#endif
+#if REX_PLATFORM_PS5
+  if (instance_extensions.ext_KHR_display) {
+    type_flags |= gpu::Surface::kTypeFlagDisplay;
   }
 #endif
   return type_flags;
@@ -334,6 +419,13 @@ VulkanPresenter::ConnectOrReconnectPaintingToSurfaceFromUIThread(
         vulkan_surface_create_result = ifn.vkCreateMetalSurfaceEXT(
             instance, &surface_create_info, nullptr, &paint_context_.vulkan_surface);
       } break;
+#endif
+#if REX_PLATFORM_PS5
+      case gpu::Surface::kTypeIndexDisplay:
+        vulkan_surface_create_result =
+            CreateDisplaySurface(ifn, instance, vulkan_device_->GetPhysicalDevice(),
+                                 &paint_context_.vulkan_surface);
+        break;
 #endif
       default:
         REX_UNHANDLED_CASE(surface_type);

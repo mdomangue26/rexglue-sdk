@@ -699,6 +699,10 @@ Result<NativeWindow> SDL3UIDriver::GetNativeWindow() const {
   }
   NativeWindow result;
   result.sdl = s.window;
+#if REX_PLATFORM_PS5
+  result.type = NativeWindow::Type::kDisplay;
+  return result;
+#else
   const SDL_PropertiesID props = SDL_GetWindowProperties(s.window);
   if (void* hwnd = SDL_GetPointerProperty(props, SDL_PROP_WINDOW_WIN32_HWND_POINTER, nullptr)) {
     result.type = NativeWindow::Type::kWin32;
@@ -736,6 +740,7 @@ Result<NativeWindow> SDL3UIDriver::GetNativeWindow() const {
     result.display = SDL_GetPointerProperty(props, SDL_PROP_WINDOW_X11_DISPLAY_POINTER, nullptr);
   }
   return result;
+#endif
 }
 
 bool SDL3UIDriver::WaitEvents(IUIEventListener& listener, u32 timeout_ms) {

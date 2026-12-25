@@ -27,6 +27,11 @@
 #include "vulkan_moltenvk.h"
 #endif
 
+#if REX_PLATFORM_PS5
+// The Vulkan driver (RADV) is linked into the title.
+extern "C" PFN_vkVoidFunction vk_icdGetInstanceProcAddr(VkInstance instance, const char* name);
+#endif
+
 namespace rex {
 namespace gpu {
 namespace vulkan {
@@ -41,7 +46,7 @@ std::unique_ptr<VulkanInstance> VulkanInstance::Create(const bool with_surface,
   Functions& ifn = vulkan_instance->functions_;
 
   bool functions_loaded = true;
-  bool loader_loaded = false;
+  [[maybe_unused]] bool loader_loaded = false;
 #if REX_PLATFORM_MAC
   const MacOSVulkanRuntimePaths macos_runtime_paths = DetectMacOSVulkanRuntimePaths();
   ConfigureMacOSVulkanEnvironment(macos_runtime_paths);
@@ -71,6 +76,8 @@ std::unique_ptr<VulkanInstance> VulkanInstance::Create(const bool with_surface,
     }
     return nullptr;
   }
+#elif REX_PLATFORM_PS5
+  loader_loaded = true;
 #else
   loader_loaded = vulkan_instance->loader_.Load(kVulkanLoader);
   if (!loader_loaded) {
@@ -78,11 +85,17 @@ std::unique_ptr<VulkanInstance> VulkanInstance::Create(const bool with_surface,
   }
 #endif
 
+#if REX_PLATFORM_PS5
+  // vkDestroyInstance needs an instance here, so it is loaded once there is one.
+  ifn.vkGetInstanceProcAddr =
+      reinterpret_cast<PFN_vkGetInstanceProcAddr>(vk_icdGetInstanceProcAddr);
+#else
 #define REX_VK_LOAD_LOADER_FUNCTION(name) \
   functions_loaded &= (ifn.name = vulkan_instance->loader_.GetSymbol<PFN_##name>(#name)) != nullptr;
   REX_VK_LOAD_LOADER_FUNCTION(vkGetInstanceProcAddr);
   REX_VK_LOAD_LOADER_FUNCTION(vkDestroyInstance);
 #undef REX_VK_LOAD_LOADER_FUNCTION
+#endif
   if (!functions_loaded) {
     REXUI_FAIL(nullptr, "Failed to get Vulkan loader function pointers");
   }
@@ -144,6 +157,9 @@ std::unique_ptr<VulkanInstance> VulkanInstance::Create(const bool with_surface,
 #ifdef VK_USE_PLATFORM_METAL_EXT
     requested_extensions.emplace("VK_EXT_metal_surface",
                                  &vulkan_instance->extensions_.ext_EXT_metal_surface);
+#endif
+#if REX_PLATFORM_PS5
+    requested_extensions.emplace("VK_KHR_display", &vulkan_instance->extensions_.ext_KHR_display);
 #endif
   }
 
@@ -350,6 +366,9 @@ std::unique_ptr<VulkanInstance> VulkanInstance::Create(const bool with_surface,
                            vulkan_instance->instance_, #name))) != nullptr;
 
 #include "gpu/xenos/host/vulkan/functions/instance_1_0.inc"
+#if REX_PLATFORM_PS5
+  REX_VK_FUNCTION(vkDestroyInstance)
+#endif
 
   // Promoted functions load by their core names when the instance supports that core version.
 #define REX_VK_FUNCTION_PROMOTED(extension_name, core_name) \
@@ -394,6 +413,11 @@ std::unique_ptr<VulkanInstance> VulkanInstance::Create(const bool with_surface,
 #ifdef VK_USE_PLATFORM_METAL_EXT
   if (vulkan_instance->extensions_.ext_EXT_metal_surface) {
 #include "gpu/xenos/host/vulkan/functions/instance_ext_metal_surface.inc"
+  }
+#endif
+#if REX_PLATFORM_PS5
+  if (vulkan_instance->extensions_.ext_KHR_display) {
+#include "gpu/xenos/host/vulkan/functions/instance_khr_display.inc"
   }
 #endif
   if (vulkan_instance->extensions_.ext_KHR_surface) {
