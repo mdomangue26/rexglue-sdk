@@ -7,8 +7,11 @@
 
 namespace rex::ui {
 
-AchievementToastDialog::AchievementToastDialog(const ModuleOverlayContext& context)
-    : AchievementNotificationDialog(context), icon_cache_(context.achievements) {}
+AchievementToastDialog::AchievementToastDialog(const ModuleOverlayContext& context,
+                                               AchievementToastRenderer& renderer)
+    : AchievementNotificationDialog(context),
+      icon_cache_(context.achievements),
+      renderer_(renderer) {}
 
 AchievementToastDialog::~AchievementToastDialog() {}
 
@@ -54,6 +57,11 @@ bool AchievementToastDialog::Draw(ImGuiIO& io) {
     alpha = (kDisplaySeconds - age) / 0.5f;
   alpha = std::max(0.0f, std::min(1.0f, alpha));
 
+  if (renderer_) {
+    renderer_(io, toast.achievement, icon_cache_.GetIcon(toast.achievement), alpha);
+    return true;
+  }
+
   const Style& style = ui_.GetStyle();
   const Metrics& metrics = style.metrics;
   const ToastStyle& s = style.toast;
@@ -75,7 +83,7 @@ bool AchievementToastDialog::Draw(ImGuiIO& io) {
   if (ImGui::Begin("##ach_toast", nullptr, flags)) {
     ImTextureData* icon = icon_cache_.GetIcon(toast.achievement);
     if (icon) {
-      ImGui::Image(ImTextureRef(icon), ImVec2(metrics.icon_size, metrics.icon_size));
+      ImGui::Image(icon->GetTexRef(), ImVec2(metrics.icon_size, metrics.icon_size));
       ImGui::SameLine();
     }
 

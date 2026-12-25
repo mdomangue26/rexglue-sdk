@@ -23,7 +23,7 @@ namespace rex::ui {
 
 class AchievementToastDialog : public AchievementNotificationDialog {
  public:
-  explicit AchievementToastDialog(const ModuleOverlayContext& context);
+  AchievementToastDialog(const ModuleOverlayContext& context, AchievementToastRenderer& renderer);
   ~AchievementToastDialog() override;
 
   /** Queues a toast. Safe to call from any thread. */
@@ -46,6 +46,7 @@ class AchievementToastDialog : public AchievementNotificationDialog {
   mutable std::mutex mutex_;
   std::deque<PendingToast> queue_;
   AchievementIconCache icon_cache_;
+  AchievementToastRenderer& renderer_; /**< Draws in place of this dialog when set. */
 };
 
 }  // namespace rex::ui

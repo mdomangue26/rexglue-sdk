@@ -7,6 +7,7 @@
 #include <iterator>
 #include <memory>
 
+#include <rex/filesystem/xdbf.h>
 #include <rex/kernel/title_runtime.h>
 #include <rex/xam/achievement_manager.h>
 #include <rex/kernel/function_dispatcher.h>
@@ -239,6 +240,17 @@ Result<std::vector<std::byte>> TitleContext::GetAchievementIcon(u32 image_id) {
       bytes.push_back(static_cast<std::byte>(*it));
     }
     return bytes;
+  }
+  // Without an icon file, the PNG in the title's own database.
+  if (!runtime_.GetModuleRegistry().GetExecutable().value_or(0)) {
+    return Err<std::vector<std::byte>>(ErrorCategory::kNotFound, "no icon has the image id");
+  }
+  if (const std::unique_ptr<rex::filesystem::IXDBFTitleData> db = runtime_.GetTitleXDBF();
+      db && db->IsValid()) {
+    if (const auto image = db->GetEntry(rex::filesystem::XDBFSection::kImage, image_id)) {
+      const auto* data = reinterpret_cast<const std::byte*>(image.buffer);
+      return std::vector<std::byte>(data, data + image.size);
+    }
   }
   return Err<std::vector<std::byte>>(ErrorCategory::kNotFound, "no icon has the image id");
 }

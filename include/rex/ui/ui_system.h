@@ -38,6 +38,7 @@
 #include <rex/overlay_renderer.h>
 
 struct ImGuiIO;
+struct ImTextureData;
 
 namespace rex::ui {
 
@@ -144,6 +145,10 @@ class REX_UI_API UISettings final : public SettingOwner {
               Range{0.0, 3600.0});
 };
 
+/** Draws the achievement pop-up, see IUISystem::SetAchievementToastRenderer. */
+using AchievementToastRenderer = MoveOnlyFunction<void(
+    ImGuiIO& io, const Achievement& achievement, ImTextureData* icon, f32 opacity)>;
+
 /**
  * Owns the window, the UI thread and frame loop, ImGui, the overlays, dialogs,
  * prompts and message boxes. With no driver, or a driver with no display, it is headless. The
@@ -152,7 +157,7 @@ class REX_UI_API UISettings final : public SettingOwner {
  * Window, ImGui, overlay and dialog calls belong on the UI thread. Calls marked "any thread" are
  * safe everywhere.
  */
-REX_DECLARE_INTERFACE(IUISystem, 4)
+REX_DECLARE_INTERFACE(IUISystem, 5)
 /** Returns the player's UI settings. */
   virtual UISettings& GetSettings() = 0;
 
@@ -223,6 +228,25 @@ REX_DECLARE_INTERFACE(IUISystem, 4)
    * Returns the SDK's dialog style.
    */
   virtual ui::Style& GetStyle() = 0;
+
+  /** Lists the running title's achievements with their unlock state, empty without a title. */
+  virtual std::vector<Achievement> GetAchievements() = 0;
+
+  /**
+   * Returns an achievement's icon for the current ImGui frame, loading it on first use. It is valid
+   * until the title detaches.
+   *
+   * @return The texture, or null when there is no title or no icon.
+   */
+  virtual ImTextureData* GetAchievementIcon(const Achievement& achievement) = 0;
+
+  /**
+   * Replaces the drawing of the achievement pop-up. The UI system still queues and times it.
+   *
+   * @param draw Called every frame a pop-up is shown, with the achievement, its icon (or null) and
+   *        the opacity of the fade, 0 to 1. Empty brings the default pop-up back.
+   */
+  virtual void SetAchievementToastRenderer(AchievementToastRenderer draw) = 0;
 
   /**
    * Adds overlays and registers their hotkey settings.

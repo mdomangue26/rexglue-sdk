@@ -256,6 +256,11 @@ void ImGuiHost::PublishDialogCount() {
   }
 }
 
+void ImGuiHost::RunInContext(MoveOnlyFunction<void()> fn) {
+  ContextScope scope(context_);
+  fn();
+}
+
 void ImGuiHost::RemoveDialog(IDialog& dialog, u64 id) {
   auto it = std::ranges::find(dialogs_, &dialog, &DialogEntry::dialog);
   if (it == dialogs_.end() || (id != 0 && it->id != id)) {

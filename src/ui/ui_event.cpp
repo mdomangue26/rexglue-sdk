@@ -303,6 +303,26 @@ void UISystem::DetachTitle() {
   });
 }
 
+std::vector<Achievement> UISystem::GetAchievements() {
+  return state_->achievements ? state_->achievements->GetAchievements()
+                              : std::vector<Achievement>();
+}
+
+ImTextureData* UISystem::GetAchievementIcon(const Achievement& achievement) {
+  State& s = *state_;
+  if (!s.achievements) {
+    return nullptr;
+  }
+  if (!s.achievement_icons) {
+    s.achievement_icons = std::make_unique<ui::AchievementIconCache>(s.achievements);
+  }
+  return s.achievement_icons->GetIcon(achievement);
+}
+
+void UISystem::SetAchievementToastRenderer(AchievementToastRenderer draw) {
+  state_->toast_renderer = std::move(draw);
+}
+
 void UISystem::State::CreateToast() {
   if (!achievements || !imgui || !overlay_context) {
     return;
@@ -311,7 +331,7 @@ void UISystem::State::CreateToast() {
   if (toast) {
     return;
   }
-  toast = std::make_unique<ui::AchievementToastDialog>(*overlay_context);
+  toast = std::make_unique<ui::AchievementToastDialog>(*overlay_context, toast_renderer);
   imgui->AddDialog(*toast);
   toast_listener = achievements->OnAchievementUnlocked([this](const Achievement& achievement) {
     std::lock_guard callback_lock(toast_mutex);
@@ -327,7 +347,15 @@ void UISystem::State::ReleaseToast() {
   if (toast && imgui) {
     imgui->RemoveDialog(*toast);
   }
+  // The icon caches take their textures out of the current ImGui context.
+  if (imgui) {
+    imgui->RunInContext([this] {
+      toast.reset();
+      achievement_icons.reset();
+    });
+  }
   toast.reset();
+  achievement_icons.reset();
 }
 
 }  // namespace rex::ui

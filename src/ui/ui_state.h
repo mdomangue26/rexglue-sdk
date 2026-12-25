@@ -35,6 +35,7 @@
 #include "ui/ui_system.h"
 
 #include "ui/imgui_host.h"
+#include "ui/overlay/achievement_icon_cache.h"
 #include "ui/overlay/achievement_toast.h"
 #include "ui/overlay/console/model.h"
 #include "ui/overlay/console_command_table.h"
@@ -121,6 +122,8 @@ struct UISystem::State {
   std::mutex toast_mutex;
   std::unique_ptr<ui::AchievementToastDialog> toast;
   ScopeGuard toast_listener;
+  rex::ui::AchievementToastRenderer toast_renderer;
+  std::unique_ptr<ui::AchievementIconCache> achievement_icons;
 
   u32 window_width = 0;
   u32 window_height = 0;

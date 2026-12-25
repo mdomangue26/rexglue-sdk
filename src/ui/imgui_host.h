@@ -50,6 +50,9 @@ class ImGuiHost final {
   u64 AddDialog(IDialog& dialog);
   void AddDialog(std::unique_ptr<IDialog> dialog);
   void RemoveDialog(IDialog& dialog, u64 id = 0);
+
+  /** Runs a function with this host's context current, such as to release textures. */
+  void RunInContext(MoveOnlyFunction<void()> fn);
   bool Contains(const IDialog& dialog) const;
   void DestroyDialogs();
   void DestroyOwnedDialogs();
