@@ -53,8 +53,8 @@ class VulkanSettings : public SettingOwner {
               "geometry shaders are available",
               kInitOnly);
   REX_SETTING(std::string, render_target_path, "",
-              "Render target implementation path, empty uses host framebuffers",
-              Allowed("", "fbo", "fsi"), kInitOnly);
+              "Render target implementation path, empty, fbo or host uses host framebuffers",
+              Allowed("", "fbo", "host", "fsi"), kInitOnly);
   REX_SETTING(bool, sparse_shared_memory, true, "Use sparse shared memory", kRequiresRestart);
   REX_SETTING(bool, cube_map_edge_filtering_off, false,
               "Sample cube maps without edge filtering across faces");
