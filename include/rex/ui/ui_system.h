@@ -143,6 +143,10 @@ class REX_UI_API UISettings final : public SettingOwner {
               Range{0.0, 3600.0});
 };
 
+/** Makes the dialog of a prompt, see IUISystem::SetPromptFactory. */
+using PromptFactory = MoveOnlyFunction<std::unique_ptr<IDialog>(
+    ui::PromptConfig config, MoveOnlyFunction<void(ui::PromptResult)> done)>;
+
 /**
  * Owns the window, the UI thread and frame loop, ImGui, the overlays, dialogs,
  * prompts and message boxes. With no driver, or a driver with no display, it is headless. The
@@ -298,6 +302,16 @@ REX_DECLARE_INTERFACE(IUISystem, 2)
    */
   virtual void ShowPrompt(ui::PromptConfig config,
                           MoveOnlyFunction<void(ui::PromptResult)> done) = 0;
+
+  /**
+   * Sets what draws prompts in place of the default dialog, which needs a keyboard or a mouse.
+   * Before the title launches, or on the UI thread.
+   *
+   * @param factory Makes the dialog, on the UI thread. The dialog calls `done` at most once; one
+   *        destroyed without calling it cancels the prompt. Null from it, or an empty factory,
+   *        gives the default dialog.
+   */
+  virtual void SetPromptFactory(PromptFactory factory) = 0;
 
   /** Cancels every open prompt. Any thread. */
   virtual void CancelPrompts() = 0;
