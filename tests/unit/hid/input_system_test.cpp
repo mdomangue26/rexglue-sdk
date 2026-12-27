@@ -13,8 +13,11 @@
 #include "input_harness.h"
 #include "../ui/ui_harness.h"
 
+#include <chrono>
+#include <future>
 #include <mutex>
 #include <string>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -150,6 +153,32 @@ REX_TEST_CASE("keystrokes respect the UI block", "[hid]") {
     REQUIRE(pressed.has_value());
     CHECK((pressed->flags & 0x0001) != 0);
     CHECK(pressed->user == 0);
+  });
+}
+
+REX_TEST_CASE("a UI block ends while a pad read waits for the UI thread", "[hid]") {
+  Run("fake_a", [](rex::hid::IInputSystem& input) {
+    g_fake[0].devices = {MakePad(1, 0)};
+    g_fake[0].states[1] = Buttons(0);
+    REQUIRE(input.GetState(0).has_value());
+    input.AcquireUIBlock();
+
+    std::promise<void> reading;
+    std::promise<void> released;
+    auto released_future = released.get_future();
+    bool release_returned = false;
+    g_fake[0].on_read = [&] {
+      reading.set_value();
+      release_returned =
+          released_future.wait_for(std::chrono::seconds(5)) == std::future_status::ready;
+    };
+    std::thread reader([&] { std::ignore = input.GetState(0); });
+    reading.get_future().wait();
+    input.ReleaseUIBlock();
+    released.set_value();
+    reader.join();
+    g_fake[0].on_read = nullptr;
+    CHECK(release_returned);
   });
 }
 

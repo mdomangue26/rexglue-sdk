@@ -81,6 +81,10 @@ struct InputSystem::State {
   std::array<rex::hid::PadState, detail::kMaxUsers> last_state{};
   std::array<u64, detail::kMaxUsers> last_signature{};
   std::atomic<i32> ui_blocks{0};
+  /** A UI block ended: the user's next read swallows the buttons still held from it. */
+  std::array<std::atomic<bool>, detail::kMaxUsers> release_pending{};
+  /** Whether a UI block was held during the last ReadRawLocked. Protected by mutex. */
+  bool read_blocked = false;
 
   std::atomic<bool> focused{true};
   std::atomic<bool> captured{true};
@@ -226,6 +230,9 @@ Result<rex::hid::PadState> InputSystem::State::ReadRawLocked(u32 user) {
   if (user >= detail::kMaxUsers || users[user].empty()) {
     return std::unexpected(NotFound("no pad is assigned to the user"));
   }
+  // Read once: a block that ends during this read counts from the next one.
+  read_blocked = ui_blocks.load() > 0;
+  const bool released = !read_blocked && release_pending[user].exchange(false);
   rex::hid::PadState merged;
   bool any = false;
   for (const detail::DeviceKey& key : users[user]) {
@@ -245,7 +252,7 @@ Result<rex::hid::PadState> InputSystem::State::ReadRawLocked(u32 user) {
         break;
       }
     }
-    if (ui_blocks.load() == 0 && !(key.source == keyboard_mouse_source && !IsActive())) {
+    if (!read_blocked && !released && !(key.source == keyboard_mouse_source && !IsActive())) {
       presses[user] |= pressed;
     }
     if (!any) {
@@ -257,6 +264,9 @@ Result<rex::hid::PadState> InputSystem::State::ReadRawLocked(u32 user) {
   }
   if (!any) {
     return std::unexpected(NotFound("no device answers for the user"));
+  }
+  if (released) {
+    consumed[user] |= merged.buttons;
   }
   if (!owner.GetSettings().guide_button.Get()) {
     merged.buttons = static_cast<u16>(merged.buttons & ~rex::hid::kPadGuide);
@@ -272,7 +282,7 @@ Result<InputSystem::PadReading> InputSystem::State::ReadUserLocked(u32 user) {
     return std::unexpected(raw.error());
   }
   rex::hid::PadState state = *raw;
-  if (ui_blocks.load() > 0) {
+  if (read_blocked) {
     state = {};
   } else if (consumed[user] != 0) {
     consumed[user] &= state.buttons;
@@ -422,7 +432,7 @@ Result<u16> InputSystem::TakePadPresses(u32 user) {
       auto raw = state.ReadRawLocked(user);
       if (raw) {
         u16 taken = std::exchange(state.presses[user], u16{0});
-        if (state.ui_blocks.load() > 0) {
+        if (state.read_blocked) {
           taken = 0;
         }
         if (!settings_.guide_button.Get()) {
@@ -599,21 +609,13 @@ void InputSystem::AcquireUIBlock() {
 }
 
 void InputSystem::ReleaseUIBlock() {
+  // Takes no lock: a reader holds the mutex while its driver waits for the UI thread to poll the
+  // pads, and this runs on the UI thread when a dialog closes, so both would wait for good.
   State& state = *state_;
-  std::vector<ConnectionEvent> events;
-  {
-    std::lock_guard lock(state.mutex);
-    if (state.started) {
-      state.RefreshDevicesLocked(events);
-      for (u32 user = 0; user < detail::kMaxUsers; ++user) {
-        if (auto raw = state.ReadRawLocked(user)) {
-          state.consumed[user] |= raw->buttons;
-        }
-      }
-    }
-    state.ui_blocks.fetch_sub(1);
+  for (std::atomic<bool>& pending : state.release_pending) {
+    pending.store(true);
   }
-  state.Fire(events);
+  state.ui_blocks.fetch_sub(1);
   state.NotifyPointerListener();
 }
 
