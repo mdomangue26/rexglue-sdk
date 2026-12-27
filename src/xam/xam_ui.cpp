@@ -339,7 +339,8 @@ u32 XamShowKeyboardUI_entry(u32 user_index, u32 flags, MappedWString default_tex
                             .buttons = {"OK", "Cancel"},
                             .text_input = true,
                             .default_text = def_text_str,
-                            .max_length = buffer_length};
+                            .max_length = buffer_length,
+                            .keyboard_flags = flags};
     result = XAMDispatchPrompt(std::move(config), close, overlapped.GetGuestAddress());
   }
   return result;

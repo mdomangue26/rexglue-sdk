@@ -119,6 +119,7 @@ struct UISystem::State {
   TitleInfo title_info;
   IAchievementRegistry* achievements = nullptr;
   u32 prompt_count = 0;
+  PromptFactory prompt_factory;
   std::mutex toast_mutex;
   std::unique_ptr<ui::AchievementToastDialog> toast;
   ScopeGuard toast_listener;

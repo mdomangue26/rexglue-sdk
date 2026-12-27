@@ -591,15 +591,30 @@ void UISystem::ShowPrompt(ui::PromptConfig config, MoveOnlyFunction<void(ui::Pro
     }
     ++st.prompt_count;
     st.SyncOverlayBlock();
-    st.imgui->AddDialog(std::make_unique<ui::PromptDialog>(
-        std::move(config),
-        ui::PromptDone([this, done = std::move(done)](ui::PromptResult r) mutable {
-          done(std::move(r));
-          State& inner = *state_;
-          --inner.prompt_count;
-          inner.SyncOverlayBlock();
-        })));
+    ui::PromptDone finish([this, done = std::move(done)](ui::PromptResult r) mutable {
+      done(std::move(r));
+      State& inner = *state_;
+      --inner.prompt_count;
+      inner.SyncOverlayBlock();
+    });
+    if (st.prompt_factory) {
+      // Shared, so a factory that makes no dialog leaves the answer to the default one.
+      auto shared = std::make_shared<ui::PromptDone>(std::move(finish));
+      std::unique_ptr<ui::IDialog> dialog = st.prompt_factory(
+          config, [shared](ui::PromptResult r) { (*shared)(std::move(r)); });
+      if (dialog) {
+        st.imgui->AddDialog(std::move(dialog));
+        return;
+      }
+      finish = std::move(*shared);
+    }
+    st.imgui->AddDialog(
+        std::make_unique<ui::PromptDialog>(std::move(config), std::move(finish)));
   });
+}
+
+void UISystem::SetPromptFactory(PromptFactory factory) {
+  state_->prompt_factory = std::move(factory);
 }
 
 void UISystem::CancelPrompts() {

@@ -654,6 +654,63 @@ REX_TEST_CASE("a prompt pending at Shutdown completes cancelled", "[ui]") {
   CHECK(canceled);
 }
 
+namespace {
+
+class FactoryDialog final : public rex::ui::DialogBase {
+ public:
+  using Done = rex::MoveOnlyFunction<void(rex::ui::PromptResult)>;
+  FactoryDialog(Done done, bool answer) : done_(std::move(done)), answer_(answer) {}
+  bool Draw(ImGuiIO&) override {
+    if (answer_) {
+      done_({.canceled = false, .button = 0, .text = "typed"});
+    }
+    return false;
+  }
+
+ private:
+  Done done_;
+  bool answer_;
+};
+
+}  // namespace
+
+REX_TEST_CASE("a prompt factory's dialog answers or cancels the prompt", "[ui]") {
+  UIApp app;
+  REQUIRE(app.Start());
+  rex::ui::IUISystem& ui = app.GetUI();
+  NullRenderer renderer;
+  for (const int kind : {0, 1, 2}) {  // answers, closes without an answer, makes no dialog
+    CAPTURE(kind);
+    ui.SetPromptFactory([kind](rex::ui::PromptConfig config, FactoryDialog::Done done)
+                            -> std::unique_ptr<rex::ui::IDialog> {
+      CHECK(config.keyboard_flags == 4);
+      if (kind == 2) {
+        return nullptr;
+      }
+      return std::make_unique<FactoryDialog>(std::move(done), kind == 0);
+    });
+    int calls = 0;
+    rex::ui::PromptResult answer;
+    ui.ShowPrompt({.title = "Name", .text_input = true, .keyboard_flags = 4},
+                  [&](rex::ui::PromptResult result) {
+                    ++calls;
+                    answer = std::move(result);
+                  });
+    Frames(app, ui, renderer, 4);
+    if (kind == 2) {
+      CHECK(calls == 0);
+      CHECK(ui.HasDialogs());
+      ui.CancelPrompts();
+    }
+    CHECK(calls == 1);
+    CHECK(answer.canceled == (kind != 0));
+    CHECK(answer.text == (kind == 0 ? "typed" : ""));
+    CHECK_FALSE(ui.HasDialogs());
+    CHECK_FALSE(ui.IsExclusiveInputActive());
+  }
+  app.Shutdown();
+}
+
 REX_TEST_CASE("a text prompt returns the accepted text", "[ui]") {
   UIApp app;
   REQUIRE(app.Start());

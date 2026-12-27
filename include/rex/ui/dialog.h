@@ -40,6 +40,8 @@ struct PromptConfig {
   std::string default_text = {};
   /** Longest text the field accepts in characters. 0 means no limit. */
   u32 max_length = 0;
+  /** The title's XamShowKeyboardUI flags (VKBD_*), which limit the characters it wants. */
+  u32 keyboard_flags = 0;
 };
 
 struct PromptResult {

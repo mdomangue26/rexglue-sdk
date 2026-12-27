@@ -85,6 +85,7 @@ class UISystem final : public rex::ui::IUISystem, public IUIControl, public IUIT
   [[nodiscard]] Result<std::vector<std::filesystem::path>> ShowFileDialog(
       const ui::FileDialogConfig& config) override;
   void ShowPrompt(ui::PromptConfig config, MoveOnlyFunction<void(ui::PromptResult)> done) override;
+  void SetPromptFactory(PromptFactory factory) override;
   void CancelPrompts() override;
   std::vector<ui::Monitor> GetDisplays() override;
   std::vector<platform::HostLocale> GetPreferredLocales() override;
